@@ -1,0 +1,374 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"screeno/server/internal/display"
+	"screeno/server/internal/pair"
+	"screeno/server/internal/place"
+	"screeno/server/internal/schedule"
+	"screeno/server/internal/store"
+	"screeno/server/internal/totp"
+)
+
+func (s *Server) hello(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ID     string `json:"id"`
+		Secret string `json:"secret"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	id, ok := canonicalUUID(body.ID)
+	if !ok {
+		writeErr(w, http.StatusBadRequest, "Geräte-ID ist keine UUID")
+		return
+	}
+	secret, _, err := totp.CanonicalSecret(body.Secret)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "Geheimnis ungültig")
+		return
+	}
+	dev, err := s.store.Announce(r.Context(), id, secret, s.now())
+	if errors.Is(err, store.ErrSecretMismatch) {
+		writeErr(w, http.StatusUnauthorized, "Geheimnis stimmt nicht")
+		return
+	}
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.deviceState(dev))
+}
+
+func (s *Server) sync(w http.ResponseWriter, r *http.Request) {
+	dev, ok := s.authenticateDevice(w, r)
+	if !ok {
+		return
+	}
+	if dev.AccountID == "" {
+		writeJSON(w, http.StatusOK, s.deviceState(dev))
+		return
+	}
+	state := s.deviceState(dev)
+	orient, loc := playbackOf(dev)
+	state["timezone"] = loc.String()
+	items, err := s.activeLoop(r, dev.AccountID, dev.GroupID, orient, loc, state)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	state["loop"] = items
+	writeJSON(w, http.StatusOK, state)
+}
+
+func playbackOf(dev store.Device) (string, *time.Location) {
+	orient, _, _, err := display.Normalize(dev.Orientation, dev.BottomEdge)
+	if err != nil {
+		orient = display.Landscape
+	}
+	loc := schedule.Berlin()
+	if dev.Place.Set {
+		if loaded, err := time.LoadLocation(dev.Place.Timezone); err == nil {
+			loc = loaded
+		}
+	}
+	return orient, loc
+}
+
+func (s *Server) activeLoop(r *http.Request, accountID, groupID, orientation string, loc *time.Location, state map[string]any) ([]itemJSON, error) {
+	windows, err := s.store.Windows(r.Context(), accountID, groupID)
+	if err != nil {
+		return nil, err
+	}
+	sched := make([]schedule.Window, len(windows))
+	for i, w := range windows {
+		sched[i] = schedule.Window{
+			ID:          w.ID,
+			Weekdays:    uint8(w.Weekdays & 0x7f),
+			StartMinute: w.StartMinute,
+			EndMinute:   w.EndMinute,
+		}
+	}
+	if id, ok := schedule.Active(sched, s.now(), loc); ok {
+		for _, w := range windows {
+			if w.ID != id {
+				continue
+			}
+			rows, err := s.store.LoopForWindow(r.Context(), id)
+			if err != nil {
+				return nil, err
+			}
+			state["loop_source"] = "window"
+			state["window_id"] = w.ID
+			state["window_name"] = w.Name
+			return rowsToPlayback(rows, orientation), nil
+		}
+	}
+	rows, err := s.store.Loop(r.Context(), groupID)
+	if err != nil {
+		return nil, err
+	}
+	state["loop_source"] = "standard"
+	return rowsToPlayback(rows, orientation), nil
+}
+
+func (s *Server) pair(w http.ResponseWriter, r *http.Request) {
+	acc, ok := s.requireAccount(w, r)
+	if !ok {
+		return
+	}
+	if acc.Role == store.RoleAdmin {
+		writeErr(w, http.StatusForbidden, "Geräte werden einem Kundenkonto zugeordnet")
+		return
+	}
+	var body struct {
+		Code string `json:"code"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	dev, err := s.pairInto(r.Context(), acc.ID, body.Code)
+	if err != nil {
+		if !writePairErr(w, err) {
+			internal(w, err)
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{
+		"device_id": dev.ID,
+		"group_id":  dev.GroupID,
+	})
+}
+
+func (s *Server) pairInto(ctx context.Context, accountID, code string) (store.Device, error) {
+	now := s.now()
+	waiting, err := s.store.UnpairedSince(ctx, now.Add(-totp.Freshness))
+	if err != nil {
+		return store.Device{}, err
+	}
+	var cands []pair.Candidate
+	for _, dev := range waiting {
+		raw, err := totp.Decode(dev.Secret)
+		if err != nil {
+			continue
+		}
+		cands = append(cands, pair.Candidate{ID: dev.ID, Secret: raw})
+	}
+	id, err := pair.Match(cands, cleanCode(code), now)
+	if err != nil {
+		return store.Device{}, err
+	}
+	group, err := s.store.DefaultGroup(ctx, accountID)
+	if err != nil {
+		return store.Device{}, err
+	}
+	return s.store.Pair(ctx, id, accountID, group.ID, now)
+}
+
+func writePairErr(w http.ResponseWriter, err error) bool {
+	code, msg, ok := pairFailure(err)
+	if !ok {
+		return false
+	}
+	writeErr(w, code, msg)
+	return true
+}
+
+func pairFailure(err error) (int, string, bool) {
+	switch {
+	case errors.Is(err, pair.ErrBadCode):
+		return http.StatusBadRequest, "Code muss aus sechs Ziffern bestehen", true
+	case errors.Is(err, pair.ErrNone):
+		return http.StatusNotFound, "Kein wartendes Gerät zu diesem Code", true
+	case errors.Is(err, pair.ErrAmbiguous):
+		return http.StatusConflict, "Code trifft gerade auf mehrere Geräte zu. Bitte kurz warten und es erneut versuchen", true
+	case errors.Is(err, store.ErrGone):
+		return http.StatusConflict, "Gerät wurde gerade gekoppelt", true
+	default:
+		return 0, "", false
+	}
+}
+
+func cleanCode(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch r {
+		case ' ', '\t', '\n', '\r', '\u00a0':
+			return -1
+		default:
+			return r
+		}
+	}, s)
+}
+
+func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
+	acc, ok := s.requireAccount(w, r)
+	if !ok {
+		return
+	}
+	devs, err := s.store.Devices(r.Context(), acc.ID)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	groups, err := s.store.Groups(r.Context(), acc.ID)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	out := make([]map[string]any, 0, len(devs))
+	for _, dev := range devs {
+		out = append(out, deviceJSON(dev, suggestionFor(acc.Place, groups, dev.GroupID)))
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) assignGroup(w http.ResponseWriter, r *http.Request) {
+	acc, ok := s.requireAccount(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		GroupID string `json:"group_id"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	deviceID := strings.ToLower(strings.TrimSpace(r.PathValue("id")))
+	if _, ok := canonicalUUID(deviceID); !ok || !validID(body.GroupID) {
+		writeErr(w, http.StatusBadRequest, "Ungültige Eingabe")
+		return
+	}
+	err := s.store.AssignGroup(r.Context(), acc.ID, deviceID, body.GroupID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, "Gerät oder Gruppe nicht gefunden")
+		return
+	}
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) authenticateDevice(w http.ResponseWriter, r *http.Request) (store.Device, bool) {
+	id, ok := canonicalUUID(r.Header.Get("X-Device-Id"))
+	if !ok {
+		writeErr(w, http.StatusUnauthorized, "Anmeldung fehlgeschlagen")
+		return store.Device{}, false
+	}
+	secret, _, err := totp.CanonicalSecret(r.Header.Get("X-Device-Secret"))
+	if err != nil {
+		writeErr(w, http.StatusUnauthorized, "Anmeldung fehlgeschlagen")
+		return store.Device{}, false
+	}
+	dev, err := s.store.AuthenticateDevice(r.Context(), id, secret, s.now())
+	if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrSecretMismatch) {
+		writeErr(w, http.StatusUnauthorized, "Anmeldung fehlgeschlagen")
+		return store.Device{}, false
+	}
+	if err != nil {
+		internal(w, err)
+		return store.Device{}, false
+	}
+	return dev, true
+}
+
+func (s *Server) deviceState(dev store.Device) map[string]any {
+	orient, edge, rot, err := display.Normalize(dev.Orientation, dev.BottomEdge)
+	if err != nil {
+		orient, edge, rot = display.Landscape, "", 0
+	}
+	state := map[string]any{
+		"paired":           dev.AccountID != "",
+		"server_time":      jsonTime(s.now()),
+		"orientation":      orient,
+		"rotation_degrees": rot,
+	}
+	if edge != "" {
+		state["bottom_edge"] = edge
+	}
+	if dev.Place.Set {
+		state["location"] = placeJSON(dev.Place)
+	}
+	if dev.AccountID == "" {
+		if raw, err := totp.Decode(dev.Secret); err == nil {
+			state["pairing_code"] = totp.Code(raw, s.now())
+		}
+		return state
+	}
+	state["group_id"] = dev.GroupID
+	return state
+}
+
+func deviceJSON(dev store.Device, suggestion place.Place) map[string]any {
+	item := sDeviceState(dev)
+	item["id"] = dev.ID
+	item["group_id"] = dev.GroupID
+	item["last_seen_at"] = jsonTime(dev.LastSeen)
+	item["location"] = nil
+	item["suggested_location"] = nil
+	if dev.Place.Set {
+		item["location"] = placeJSON(dev.Place)
+	}
+	if suggestion.Set {
+		item["suggested_location"] = placeJSON(suggestion)
+	}
+	if dev.HasPair {
+		item["paired_at"] = jsonTime(dev.PairedAt)
+	}
+	return item
+}
+
+func sDeviceState(dev store.Device) map[string]any {
+	orient, edge, rot, err := display.Normalize(dev.Orientation, dev.BottomEdge)
+	if err != nil {
+		orient, edge, rot = display.Landscape, "", 0
+	}
+	item := map[string]any{
+		"orientation":      orient,
+		"rotation_degrees": rot,
+	}
+	if edge != "" {
+		item["bottom_edge"] = edge
+	}
+	return item
+}
+
+func suggestionFor(account place.Place, groups []store.Group, groupID string) place.Place {
+	for _, g := range groups {
+		if g.ID == groupID && g.Place.Set {
+			return g.Place
+		}
+	}
+	if account.Set {
+		return account
+	}
+	return place.Place{}
+}
+
+func canonicalUUID(s string) (string, bool) {
+	s = strings.ToLower(strings.TrimSpace(s))
+	parts := strings.Split(s, "-")
+	if len(parts) != 5 {
+		return "", false
+	}
+	lens := []int{8, 4, 4, 4, 12}
+	for i, p := range parts {
+		if len(p) != lens[i] {
+			return "", false
+		}
+		for _, r := range p {
+			switch {
+			case r >= '0' && r <= '9', r >= 'a' && r <= 'f':
+			default:
+				return "", false
+			}
+		}
+	}
+	return strings.Join(parts, "-"), true
+}

@@ -1,0 +1,651 @@
+package api_test
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/cookiejar"
+	"net/url"
+	"strings"
+	"testing"
+
+	"screeno/server/internal/domain"
+)
+
+func TestBootstrapAdminSkipsSetup(t *testing.T) {
+	t.Parallel()
+	ts, srv := startServer(t)
+	created, err := srv.BootstrapAdmin(context.Background(), "admin@example.de", "admin-passwort", "Plattform")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !created {
+		t.Fatal("want created")
+	}
+	created, err = srv.BootstrapAdmin(context.Background(), "admin@example.de", "admin-passwort", "Plattform")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created {
+		t.Fatal("second call created again")
+	}
+
+	b := newBrowser(t, ts.URL)
+	body := b.get("/", http.StatusOK)
+	if strings.Contains(body, "Administrator anlegen") || !strings.Contains(body, ">Anmelden<") {
+		t.Fatalf("setup still open: %s", body)
+	}
+	_, home := b.submit("/anmelden", body, map[string]string{
+		"email":    "admin@example.de",
+		"password": "admin-passwort",
+	}, http.StatusOK)
+	if !strings.Contains(home, "Kundenkonto anlegen") {
+		t.Fatalf("home: %s", home)
+	}
+}
+
+func TestBrowserAdminCustomersAndPairing(t *testing.T) {
+	t.Parallel()
+	ts := start(t)
+
+	resp, err := http.PostForm(ts.URL+"/einrichten", url.Values{
+		"name":     {"X"},
+		"email":    {"x@example.de"},
+		"password": {"admin-passwort"},
+		"csrf":     {"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("csrf status %d", resp.StatusCode)
+	}
+
+	user := newUser(t, ts.URL)
+	var early accountBody
+	user.json(http.MethodPost, "/v1/accounts", map[string]string{
+		"email":    "frueh@example.de",
+		"password": "frueh-passwort",
+		"name":     "Frühstück",
+	}, &early, http.StatusCreated)
+	var me map[string]any
+	user.json(http.MethodGet, "/v1/me", nil, &me, http.StatusOK)
+	if me["role"] != "customer" {
+		t.Fatalf("role %+v", me)
+	}
+
+	b := newBrowser(t, ts.URL)
+	setup := b.get("/", http.StatusOK)
+	if !strings.Contains(setup, "Administrator anlegen") {
+		t.Fatalf("setup: %s", setup)
+	}
+	_, home := b.submit("/einrichten", setup, map[string]string{
+		"name":     "Plattform",
+		"email":    "leitung@example.de",
+		"password": "admin-passwort",
+	}, http.StatusOK)
+	if !strings.Contains(home, "Frühstück") || !strings.Contains(home, "Kundenkonto anlegen") {
+		t.Fatalf("customers: %s", home)
+	}
+
+	outsider := newUser(t, ts.URL)
+	var closed map[string]string
+	outsider.json(http.MethodPost, "/v1/accounts", map[string]string{
+		"email":    "spaeter@example.de",
+		"password": "spaeter-passwort",
+		"name":     "Später",
+	}, &closed, http.StatusForbidden)
+	if closed["error"] != "Konten legt die Plattform an" {
+		t.Fatalf("register %+v", closed)
+	}
+
+	adminClient := newUser(t, ts.URL)
+	var session map[string]any
+	adminClient.json(http.MethodPost, "/v1/sessions", map[string]string{
+		"email":    "leitung@example.de",
+		"password": "admin-passwort",
+	}, &session, http.StatusOK)
+	if session["role"] != "admin" || session["name"] != "Plattform" {
+		t.Fatalf("session %+v", session)
+	}
+	var pairDenied map[string]string
+	adminClient.json(http.MethodPost, "/v1/pairings", map[string]string{"code": "123456"}, &pairDenied, http.StatusForbidden)
+	if pairDenied["error"] != "Geräte werden einem Kundenkonto zugeordnet" {
+		t.Fatalf("pair %+v", pairDenied)
+	}
+
+	_, taken := b.submit("/kunden", home, map[string]string{
+		"name":     "Frühstück",
+		"email":    "frueh@example.de",
+		"password": "frueh-passwort",
+	}, http.StatusConflict)
+	if !strings.Contains(taken, "E-Mail ist bereits registriert") || !strings.Contains(taken, `value="frueh@example.de"`) {
+		t.Fatalf("taken: %s", taken)
+	}
+
+	const cafe = "Café & Co <Nord>"
+	loc, page := b.submit("/kunden", taken, map[string]string{
+		"name":     cafe,
+		"email":    "nord@example.de",
+		"password": "kunden-passwort",
+	}, http.StatusOK)
+	customerPath := strings.TrimSuffix(loc.Path, "/geraete")
+	if len(strings.TrimPrefix(customerPath, "/kunden/")) != 32 {
+		t.Fatalf("path %s", loc)
+	}
+	if !strings.Contains(page, "Café &amp; Co &lt;Nord&gt;") || !strings.Contains(page, "Kundenkonto ist angelegt") {
+		t.Fatalf("created: %s", page)
+	}
+	if !strings.Contains(page, "Noch kein Gerät") {
+		t.Fatalf("devices: %s", page)
+	}
+
+	_, bad := b.submit(customerPath+"/koppeln", page, map[string]string{"code": "12"}, http.StatusBadRequest)
+	if !strings.Contains(bad, "sechs Ziffern") {
+		t.Fatalf("bad code: %s", bad)
+	}
+
+	id, secret := testDevice(t)
+	dev := deviceClient{t: t, base: ts.URL, id: id, secret: secret}
+	var hello struct {
+		PairingCode string `json:"pairing_code"`
+	}
+	dev.json(http.MethodPost, "/v1/devices/hello", map[string]string{"id": id, "secret": secret}, &hello, http.StatusOK)
+	if len(hello.PairingCode) != 6 {
+		t.Fatalf("code %q", hello.PairingCode)
+	}
+	pairedURL, paired := b.submit(customerPath+"/koppeln", bad, map[string]string{"code": hello.PairingCode}, http.StatusOK)
+	if pairedURL.Path != customerPath+"/geraete" || !strings.Contains(pairedURL.RawQuery, "hinweis=gekoppelt") {
+		t.Fatalf("redirect %s", pairedURL)
+	}
+	for _, want := range []string{id, "Gerät ist gekoppelt", "gerade erreichbar", "quer", domain.DefaultGroupName} {
+		if !strings.Contains(paired, want) {
+			t.Fatalf("missing %q in %s", want, paired)
+		}
+	}
+
+	_, login := b.submit("/abmelden", paired, nil, http.StatusOK)
+	if strings.Contains(login, "Administrator anlegen") || strings.Contains(login, "Kundenkonto anlegen") || !strings.Contains(login, ">Anmelden<") {
+		t.Fatalf("login: %s", login)
+	}
+	_, wrong := b.submit("/anmelden", login, map[string]string{
+		"email":    "nord@example.de",
+		"password": "falsch-falsch",
+	}, http.StatusUnauthorized)
+	if !strings.Contains(wrong, "E-Mail oder Passwort ist falsch") || !strings.Contains(wrong, `value="nord@example.de"`) {
+		t.Fatalf("wrong: %s", wrong)
+	}
+	_, own := b.submit("/anmelden", wrong, map[string]string{
+		"email":    "nord@example.de",
+		"password": "kunden-passwort",
+	}, http.StatusOK)
+	if !strings.Contains(own, id) || !strings.Contains(own, "Gerät koppeln") || strings.Contains(own, "Kundenkonto anlegen") || strings.Contains(own, "Noch kein Bild") {
+		t.Fatalf("customer home: %s", own)
+	}
+
+	client := *b.http
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	red, err := client.Get(ts.URL + customerPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer red.Body.Close()
+	_, _ = io.Copy(io.Discard, red.Body)
+	if red.StatusCode != http.StatusSeeOther {
+		t.Fatalf("own customer page %d", red.StatusCode)
+	}
+	locURL, err := red.Location()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if locURL.Path != "/geraete" {
+		t.Fatalf("location %s", locURL)
+	}
+
+	missing := b.get("/kunden/"+strings.Repeat("0", 32), http.StatusNotFound)
+	if !strings.Contains(missing, "Kunde nicht gefunden") {
+		t.Fatalf("missing: %s", missing)
+	}
+	_, denied := b.submit("/kunden", own, map[string]string{
+		"name":     "Noch einer",
+		"email":    "noch@example.de",
+		"password": "noch-passwort",
+	}, http.StatusForbidden)
+	if !strings.Contains(denied, "Berechtigung") {
+		t.Fatalf("denied: %s", denied)
+	}
+}
+
+func TestBrowserCustomerAds(t *testing.T) {
+	t.Parallel()
+	ts := start(t)
+	b := newBrowser(t, ts.URL)
+	setup := b.get("/", http.StatusOK)
+	_, home := b.submit("/einrichten", setup, map[string]string{
+		"name": "Plattform", "email": "leitung@example.de", "password": "admin-passwort",
+	}, http.StatusOK)
+	loc, _ := b.submit("/kunden", home, map[string]string{
+		"name": "Café Nord", "email": "nord@example.de", "password": "kunden-passwort",
+	}, http.StatusOK)
+	base := strings.TrimSuffix(loc.Path, "/geraete")
+	page := b.get(base+"/werbung", http.StatusOK)
+	if !strings.Contains(page, "Gewerbe und Werbung") || strings.Contains(page, "Eigene Gruppe sperren") {
+		t.Fatalf("form: %s", page)
+	}
+
+	_, missing := b.submit(base+"/werbung", page, map[string]string{
+		"trade": "", "block_mode": "own",
+	}, http.StatusBadRequest)
+	if !strings.Contains(missing, "Gewerbe fehlt") {
+		t.Fatalf("trade: %s", missing)
+	}
+
+	savedURL, saved := b.submit(base+"/werbung", missing, map[string]string{
+		"trade": "cafe", "block_mode": "own",
+	}, http.StatusOK)
+	if !strings.Contains(savedURL.RawQuery, "hinweis=werbung") || !strings.Contains(saved, "Gewerbe und Werbung sind gespeichert.") {
+		t.Fatalf("redirect %s", savedURL)
+	}
+	if !strings.Contains(saved, `value="cafe" selected`) || !strings.Contains(saved, "Dieses Gewerbe liegt in der Gruppe Gastronomie.") || !strings.Contains(saved, "Eigene Gruppe, Gastronomie") {
+		t.Fatalf("saved: %s", saved)
+	}
+
+	_, empty := b.postForm(base+"/werbung", saved, url.Values{
+		"trade": {"cafe"}, "block_mode": {"custom"},
+	}, http.StatusBadRequest)
+	if !strings.Contains(empty, "mindestens eine Gruppe") {
+		t.Fatalf("empty groups: %s", empty)
+	}
+
+	customURL, custom := b.postForm(base+"/werbung", empty, url.Values{
+		"trade":      {"cafe"},
+		"block_mode": {"custom"},
+		"block":      {"bekleidung", "gastronomie"},
+		"want":       {"kultur"},
+		"exclude":    {"alkohol"},
+	}, http.StatusOK)
+	if !strings.Contains(customURL.RawQuery, "hinweis=werbung") {
+		t.Fatalf("custom %s", customURL)
+	}
+	for _, want := range []string{
+		`value="custom" checked`,
+		`name="block" value="gastronomie" checked`,
+		`name="block" value="bekleidung" checked`,
+		`name="want" value="kultur" checked`,
+		`name="exclude" value="alkohol" checked`,
+	} {
+		if !strings.Contains(custom, want) {
+			t.Fatalf("missing %q in %s", want, custom)
+		}
+	}
+	if strings.Contains(custom, `name="block" value="baeckerei" checked`) {
+		t.Fatalf("bakery blocked: %s", custom)
+	}
+
+	_, both := b.postForm(base+"/werbung", custom, url.Values{
+		"trade": {"cafe"}, "block_mode": {"own"}, "want": {"alkohol"}, "exclude": {"alkohol"},
+	}, http.StatusBadRequest)
+	if !strings.Contains(both, "zugleich erwünscht und ausgeschlossen: Alkohol") {
+		t.Fatalf("both: %s", both)
+	}
+
+	_, login := b.submit("/abmelden", both, nil, http.StatusOK)
+	_, _ = b.submit("/anmelden", login, map[string]string{
+		"email": "nord@example.de", "password": "kunden-passwort",
+	}, http.StatusOK)
+	own := b.get("/werbung", http.StatusOK)
+	if !strings.Contains(own, `action="/werbung"`) || !strings.Contains(own, `value="cafe" selected`) {
+		t.Fatalf("customer: %s", own)
+	}
+	_, denied := b.submit(base+"/werbung", own, map[string]string{
+		"trade": "baeckerei", "block_mode": "none",
+	}, http.StatusForbidden)
+	if !strings.Contains(denied, "Berechtigung") {
+		t.Fatalf("customer admin route: %s", denied)
+	}
+	_, kept := b.submit("/werbung", own, map[string]string{
+		"trade": "pension", "block_mode": "none",
+	}, http.StatusOK)
+	if !strings.Contains(kept, `value="pension" selected`) || !strings.Contains(kept, `value="none" checked`) || !strings.Contains(kept, "Unterkunft") {
+		t.Fatalf("own save: %s", kept)
+	}
+}
+
+func TestBrowserUploadsImageIntoLoop(t *testing.T) {
+	t.Parallel()
+	ts, srv := startServer(t)
+	if _, err := srv.BootstrapAdmin(context.Background(), "leitung@example.de", "admin-passwort", "Plattform"); err != nil {
+		t.Fatal(err)
+	}
+	b := newBrowser(t, ts.URL)
+	login := b.get("/", http.StatusOK)
+	_, home := b.submit("/anmelden", login, map[string]string{
+		"email": "leitung@example.de", "password": "admin-passwort",
+	}, http.StatusOK)
+	loc, _ := b.submit("/kunden", home, map[string]string{
+		"name": "Café Nord", "email": "nord@example.de", "password": "kunden-passwort",
+	}, http.StatusOK)
+	base := strings.TrimSuffix(loc.Path, "/geraete")
+	page := b.get(base+"/bilder", http.StatusOK)
+	loopPage := b.get(base+"/schleife", http.StatusOK)
+	if !strings.Contains(page, "Noch kein Bild") || strings.Contains(page, "Gerät koppeln") || !strings.Contains(loopPage, "Die Schleife ist leer") || !strings.Contains(loopPage, domain.DefaultGroupName) {
+		t.Fatalf("empty library: %s\n%s", page, loopPage)
+	}
+
+	_, page = b.submitFile(base+"/medien", page, "spot.png", pngBytes(t, 30, 60), http.StatusOK)
+	if !strings.Contains(page, "Bild ist hochgeladen") || !strings.Contains(page, "spot.png") || !strings.Contains(page, "30×60") || !strings.Contains(page, "auch hochkant") {
+		t.Fatalf("uploaded: %s", page)
+	}
+	if strings.Contains(page, "Noch kein Bild") {
+		t.Fatalf("empty text remains: %s", page)
+	}
+	id := mediaID(t, page)
+
+	_, page = b.submit(base+"/schleife", page, map[string]string{
+		"op": "add", "media_id": id, "seconds": "10",
+	}, http.StatusOK)
+	if !strings.Contains(page, "Schleife ist gespeichert") || !strings.Contains(page, "Entfernen") {
+		t.Fatalf("added: %s", page)
+	}
+	_, tooLong := b.submit(base+"/schleife", page, map[string]string{
+		"op": "duration", "index": "0", "seconds": "31",
+	}, http.StatusBadRequest)
+	if !strings.Contains(tooLong, "30 Sekunden") || !strings.Contains(tooLong, `value="10"`) {
+		t.Fatalf("too long: %s", tooLong)
+	}
+	_, page = b.submit(base+"/schleife", tooLong, map[string]string{
+		"op": "duration", "index": "0", "seconds": "12",
+	}, http.StatusOK)
+	if !strings.Contains(page, `value="12"`) {
+		t.Fatalf("duration: %s", page)
+	}
+	_, rejected := b.submitFile(base+"/medien", page, "bild.gif", []byte("GIF89a not an image"), http.StatusBadRequest)
+	if !strings.Contains(rejected, "Nur JPEG oder PNG") {
+		t.Fatalf("gif: %s", rejected)
+	}
+
+	imgReq, err := http.NewRequest(http.MethodGet, ts.URL+"/medien/"+id, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	imgResp, err := b.http.Do(imgReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer imgResp.Body.Close()
+	imgBody, err := io.ReadAll(imgResp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if imgResp.StatusCode != http.StatusOK || imgResp.Header.Get("Content-Type") != "image/png" {
+		t.Fatalf("preview %d %s", imgResp.StatusCode, imgResp.Header.Get("Content-Type"))
+	}
+	if got := decodePNG(t, imgBody).Bounds(); got.Dx() != domain.LandscapeWidth || got.Dy() != domain.LandscapeHeight {
+		t.Fatalf("preview bounds %v", got)
+	}
+	anon, err := http.Get(ts.URL + "/medien/" + id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer anon.Body.Close()
+	_, _ = io.Copy(io.Discard, anon.Body)
+	if anon.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("anon preview %d", anon.StatusCode)
+	}
+
+	_, denied := b.submit("/medien", rejected, nil, http.StatusForbidden)
+	if !strings.Contains(denied, "Bilder gehören zu einem Kundenkonto") {
+		t.Fatalf("admin upload: %s", denied)
+	}
+
+	_, page = b.submitFile(base+"/medien", rejected, "quer.png", pngBytes(t, 60, 30), http.StatusOK)
+	_, page = b.submit(base+"/schleife", page, map[string]string{
+		"op": "add", "media_id": mediaID(t, page), "seconds": "8",
+	}, http.StatusOK)
+
+	customer := newUser(t, ts.URL)
+	customer.json(http.MethodPost, "/v1/sessions", map[string]string{
+		"email": "nord@example.de", "password": "kunden-passwort",
+	}, nil, http.StatusOK)
+	var groups []groupBody
+	customer.json(http.MethodGet, "/v1/groups", nil, &groups, http.StatusOK)
+	var loop loopBody
+	customer.json(http.MethodGet, "/v1/groups/"+groups[0].ID+"/loop", nil, &loop, http.StatusOK)
+	if len(loop.Items) != 2 || loop.Items[0].DurationSeconds != 12 || loop.Items[1].DurationSeconds != 8 {
+		t.Fatalf("loop %+v", loop.Items)
+	}
+	_, page = b.submit(base+"/schleife", page, map[string]string{
+		"op": "up", "index": "1",
+	}, http.StatusOK)
+	customer.json(http.MethodGet, "/v1/groups/"+groups[0].ID+"/loop", nil, &loop, http.StatusOK)
+	if len(loop.Items) != 2 || loop.Items[0].DurationSeconds != 8 || loop.Items[1].DurationSeconds != 12 {
+		t.Fatalf("moved %+v", loop.Items)
+	}
+
+	deviceID, secret := testDevice(t)
+	dev := deviceClient{t: t, base: ts.URL, id: deviceID, secret: secret}
+	var hello struct {
+		PairingCode string `json:"pairing_code"`
+	}
+	dev.json(http.MethodPost, "/v1/devices/hello", map[string]string{"id": deviceID, "secret": secret}, &hello, http.StatusOK)
+	_, paired := b.submit(base+"/koppeln", page, map[string]string{"code": hello.PairingCode}, http.StatusOK)
+	var synced struct {
+		Loop []struct {
+			Duration int    `json:"duration_seconds"`
+			URL      string `json:"url"`
+		} `json:"loop"`
+	}
+	dev.json(http.MethodGet, "/v1/sync", nil, &synced, http.StatusOK)
+	if len(synced.Loop) != 2 || synced.Loop[0].Duration != 8 || !strings.Contains(synced.Loop[0].URL, loop.Items[0].MediaID) {
+		t.Fatalf("sync %+v", synced.Loop)
+	}
+
+	_, cleared := b.submit(base+"/schleife", paired, map[string]string{"op": "clear"}, http.StatusOK)
+	library := b.get(base+"/bilder", http.StatusOK)
+	if !strings.Contains(cleared, "Die Schleife ist leer") || !strings.Contains(library, "spot.png") {
+		t.Fatalf("cleared: %s", cleared)
+	}
+	dev.json(http.MethodGet, "/v1/sync", nil, &synced, http.StatusOK)
+	if len(synced.Loop) != 0 {
+		t.Fatalf("sync after clear %+v", synced.Loop)
+	}
+
+	_, signIn := b.submit("/abmelden", cleared, nil, http.StatusOK)
+	_, signed := b.submit("/anmelden", signIn, map[string]string{
+		"email": "nord@example.de", "password": "kunden-passwort",
+	}, http.StatusOK)
+	if strings.Contains(signed, "Kundenkonto anlegen") || !strings.Contains(signed, `href="/bilder"`) {
+		t.Fatalf("customer home: %s", signed)
+	}
+	own := b.get("/bilder", http.StatusOK)
+	emptyLoop := b.get("/schleife", http.StatusOK)
+	if !strings.Contains(own, "spot.png") || !strings.Contains(emptyLoop, "Die Schleife ist leer") {
+		t.Fatalf("customer: %s\n%s", own, emptyLoop)
+	}
+	_, own = b.submitFile("/medien", own, "kunde.png", pngBytes(t, 20, 10), http.StatusOK)
+	if !strings.Contains(own, "kunde.png") || !strings.Contains(own, "Bild ist hochgeladen") {
+		t.Fatalf("customer upload: %s", own)
+	}
+	_, batch := b.submitFiles("/medien", own, map[string][]byte{
+		"eins.png": pngBytes(t, 20, 10),
+		"zwei.png": pngBytes(t, 20, 10),
+	}, http.StatusOK)
+	if !strings.Contains(batch, "Bilder sind hochgeladen") || !strings.Contains(batch, "eins.png") || !strings.Contains(batch, "zwei.png") {
+		t.Fatalf("batch: %s", batch)
+	}
+}
+
+func mediaID(t *testing.T, body string) string {
+	t.Helper()
+	const needle = `src="/medien/`
+	i := strings.Index(body, needle)
+	if i < 0 || len(body) < i+len(needle)+32 {
+		t.Fatalf("media id missing: %s", body)
+	}
+	return body[i+len(needle) : i+len(needle)+32]
+}
+
+type browser struct {
+	t    *testing.T
+	base string
+	http *http.Client
+}
+
+func newBrowser(t *testing.T, base string) *browser {
+	t.Helper()
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &browser{t: t, base: base, http: &http.Client{Jar: jar}}
+}
+
+func (b *browser) get(path string, status int) string {
+	b.t.Helper()
+	resp, err := b.http.Get(b.base + path)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	buf, err := io.ReadAll(resp.Body)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	if resp.StatusCode != status {
+		b.t.Fatalf("GET %s: status %d want %d\n%s", path, resp.StatusCode, status, buf)
+	}
+	if status == http.StatusOK && !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html") {
+		b.t.Fatalf("content-type %s", resp.Header.Get("Content-Type"))
+	}
+	return string(buf)
+}
+
+func (b *browser) submit(path, page string, fields map[string]string, status int) (*url.URL, string) {
+	b.t.Helper()
+	form := url.Values{}
+	for k, v := range fields {
+		form.Set(k, v)
+	}
+	return b.postForm(path, page, form, status)
+}
+
+func (b *browser) postForm(path, page string, fields url.Values, status int) (*url.URL, string) {
+	b.t.Helper()
+	form := url.Values{}
+	for k, values := range fields {
+		for _, v := range values {
+			form.Add(k, v)
+		}
+	}
+	form.Set("csrf", csrfToken(b.t, page))
+	resp, err := b.http.PostForm(b.base+path, form)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	buf, err := io.ReadAll(resp.Body)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	if resp.StatusCode != status {
+		b.t.Fatalf("POST %s: status %d want %d\n%s", path, resp.StatusCode, status, buf)
+	}
+	return resp.Request.URL, string(buf)
+}
+
+func (b *browser) submitFile(path, page, filename string, data []byte, status int) (*url.URL, string) {
+	b.t.Helper()
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	if err := w.WriteField("csrf", csrfToken(b.t, page)); err != nil {
+		b.t.Fatal(err)
+	}
+	part, err := w.CreateFormFile("file", filename)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	if _, err := part.Write(data); err != nil {
+		b.t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		b.t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodPost, b.base+path, &buf)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", w.FormDataContentType())
+	resp, err := b.http.Do(req)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	if resp.StatusCode != status {
+		b.t.Fatalf("POST %s: status %d want %d\n%s", path, resp.StatusCode, status, body)
+	}
+	return resp.Request.URL, string(body)
+}
+
+func (b *browser) submitFiles(path, page string, files map[string][]byte, status int) (*url.URL, string) {
+	b.t.Helper()
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	if err := w.WriteField("csrf", csrfToken(b.t, page)); err != nil {
+		b.t.Fatal(err)
+	}
+	for name, data := range files {
+		part, err := w.CreateFormFile("file", name)
+		if err != nil {
+			b.t.Fatal(err)
+		}
+		if _, err := part.Write(data); err != nil {
+			b.t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		b.t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodPost, b.base+path, &buf)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", w.FormDataContentType())
+	resp, err := b.http.Do(req)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	if resp.StatusCode != status {
+		b.t.Fatalf("POST %s: status %d want %d\n%s", path, resp.StatusCode, status, body)
+	}
+	return resp.Request.URL, string(body)
+}
+
+func csrfToken(t *testing.T, body string) string {
+	t.Helper()
+	const needle = `name="csrf" value="`
+	i := strings.Index(body, needle)
+	if i < 0 {
+		t.Fatalf("csrf missing: %s", body)
+	}
+	rest := body[i+len(needle):]
+	j := strings.IndexByte(rest, '"')
+	if j != 64 {
+		t.Fatalf("csrf len %d", j)
+	}
+	return rest[:j]
+}

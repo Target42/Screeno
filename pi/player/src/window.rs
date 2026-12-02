@@ -1,0 +1,51 @@
+//! Fenster für den Entwicklungsrechner. Auf dem Pi bleibt dieser Weg aus,
+//! solange `/dev/fb0` sich öffnen lässt.
+
+use std::path::Path;
+use std::time::Instant;
+
+use minifb::{Key, Window, WindowOptions};
+
+use crate::show::{pack_xrgb, Show};
+
+pub fn run(data: &Path, fullscreen: bool) -> Result<(), String> {
+    let (width, height) = if fullscreen {
+        (1920, 1080)
+    } else {
+        (1280, 720)
+    };
+    let mut window = Window::new(
+        "Screeno",
+        width,
+        height,
+        WindowOptions {
+            borderless: fullscreen,
+            title: !fullscreen,
+            resize: !fullscreen,
+            scale: minifb::Scale::X1,
+            ..WindowOptions::default()
+        },
+    )
+    .map_err(|err| err.to_string())?;
+    window.set_target_fps(10);
+    if fullscreen {
+        eprintln!("ausgabe vollbild");
+    } else {
+        eprintln!("ausgabe fenster");
+    }
+
+    let mut show = Show::new();
+    let mut packed = Vec::new();
+    let mut generation = u64::MAX;
+    while window.is_open() && !window.is_key_down(Key::Escape) {
+        show.update(data, Instant::now());
+        if show.generation() != generation {
+            packed = pack_xrgb(show.frame(), width as u32, height as u32);
+            generation = show.generation();
+        }
+        if window.update_with_buffer(&packed, width, height).is_err() {
+            break;
+        }
+    }
+    Ok(())
+}

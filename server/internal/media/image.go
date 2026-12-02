@@ -1,0 +1,163 @@
+// Package media macht aus einem Upload die Fassungen, die der Pi abholt.
+//
+// Jedes Bild bekommt eine Querfassung 1920×1080. Ist die Vorlage nach dem
+// Ausrichten höher als breit, entsteht dazu eine Hochkantfassung 1080×1920.
+// Das Bild wird vollständig hineingesetzt und zentriert, der Rest ist schwarz.
+package media
+
+import (
+	"bytes"
+	"errors"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/jpeg"
+	"image/png"
+	"math"
+
+	"github.com/disintegration/imageorient"
+	xdraw "golang.org/x/image/draw"
+
+	"screeno/server/internal/domain"
+)
+
+var (
+	// ErrFormat meint eine Datei, die kein JPEG und kein PNG ist.
+	ErrFormat = errors.New("media: format")
+	// ErrTooLarge meint eine Datei über der Byte-Grenze.
+	ErrTooLarge = errors.New("media: size")
+	// ErrEdge meint eine Kante über der Pixel-Grenze.
+	ErrEdge = errors.New("media: edge")
+	// ErrConvert meint ein Bild, das sich nicht in eine Fassung wandeln lässt.
+	ErrConvert = errors.New("media: convert")
+)
+
+// Result sind die gespeicherten Fassungen. Portrait ist nil, wenn die Vorlage nicht hochkant ist.
+type Result struct {
+	Format       string
+	SourceWidth  int
+	SourceHeight int
+	Landscape    []byte
+	Portrait     []byte
+}
+
+// ContentType ist der Typ beider Fassungen.
+func (r Result) ContentType() string {
+	if r.Format == "png" {
+		return "image/png"
+	}
+	return "image/jpeg"
+}
+
+// Ext ist die Dateiendung ohne Punkt.
+func (r Result) Ext() string {
+	if r.Format == "png" {
+		return "png"
+	}
+	return "jpg"
+}
+
+// Convert prüft und wandelt die hochgeladenen Bytes.
+func Convert(data []byte) (Result, error) {
+	if len(data) == 0 || len(data) > domain.MaxImageBytes {
+		return Result{}, ErrTooLarge
+	}
+	format, ok := sniff(data)
+	if !ok {
+		return Result{}, ErrFormat
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return Result{}, ErrConvert
+	}
+	if cfg.Width < 1 || cfg.Height < 1 || cfg.Width > domain.MaxImageEdge || cfg.Height > domain.MaxImageEdge {
+		return Result{}, ErrEdge
+	}
+
+	img, _, err := imageorient.Decode(bytes.NewReader(data))
+	if err != nil {
+		return Result{}, ErrConvert
+	}
+	bounds := img.Bounds()
+	sw, sh := bounds.Dx(), bounds.Dy()
+	if sw < 1 || sh < 1 || sw > domain.MaxImageEdge || sh > domain.MaxImageEdge {
+		return Result{}, ErrEdge
+	}
+
+	landscape, err := encode(letterbox(img, domain.LandscapeWidth, domain.LandscapeHeight), format)
+	if err != nil {
+		return Result{}, ErrConvert
+	}
+	res := Result{
+		Format:       format,
+		SourceWidth:  sw,
+		SourceHeight: sh,
+		Landscape:    landscape,
+	}
+	if sh > sw {
+		portrait, err := encode(letterbox(img, domain.PortraitWidth, domain.PortraitHeight), format)
+		if err != nil {
+			return Result{}, ErrConvert
+		}
+		res.Portrait = portrait
+	}
+	return res, nil
+}
+
+func sniff(b []byte) (string, bool) {
+	if len(b) >= 3 && b[0] == 0xff && b[1] == 0xd8 && b[2] == 0xff {
+		return "jpeg", true
+	}
+	pngSig := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+	if len(b) >= len(pngSig) && bytes.Equal(b[:len(pngSig)], pngSig) {
+		return "png", true
+	}
+	return "", false
+}
+
+func letterbox(src image.Image, dstW, dstH int) *image.RGBA {
+	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+	draw.Draw(dst, dst.Bounds(), image.NewUniform(color.Black), image.Point{}, draw.Src)
+
+	sb := src.Bounds()
+	sw, sh := sb.Dx(), sb.Dy()
+	scale := float64(dstW) / float64(sw)
+	if h := float64(dstH) / float64(sh); h < scale {
+		scale = h
+	}
+	nw := int(math.Round(float64(sw) * scale))
+	nh := int(math.Round(float64(sh) * scale))
+	if nw < 1 {
+		nw = 1
+	}
+	if nh < 1 {
+		nh = 1
+	}
+	if nw > dstW {
+		nw = dstW
+	}
+	if nh > dstH {
+		nh = dstH
+	}
+
+	scaled := image.NewRGBA(image.Rect(0, 0, nw, nh))
+	xdraw.CatmullRom.Scale(scaled, scaled.Bounds(), src, sb, draw.Over, nil)
+	ox := (dstW - nw) / 2
+	oy := (dstH - nh) / 2
+	draw.Draw(dst, image.Rect(ox, oy, ox+nw, oy+nh), scaled, image.Point{}, draw.Over)
+	return dst
+}
+
+func encode(img image.Image, format string) ([]byte, error) {
+	var buf bytes.Buffer
+	var err error
+	if format == "png" {
+		err = png.Encode(&buf, img)
+	} else {
+		err = jpeg.Encode(&buf, img, &jpeg.Options{Quality: 90})
+	}
+	if err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}

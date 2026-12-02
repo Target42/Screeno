@@ -1,0 +1,312 @@
+//! Der Agent spricht mit einem kleinen lokalen Server, der die Antworten von
+//! `POST /v1/devices/hello` und `GET /v1/sync` nachbildet.
+
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, UNIX_EPOCH};
+
+use image::ImageEncoder;
+
+use screeno_agent::{Agent, Config};
+use screeno_device::{code, Identity, Playback, Screen, PLAYBACK_FILE};
+
+const DEVICE_ID: &str = "11111111-1111-4111-8111-111111111111";
+const SECRET: &[u8] = b"12345678901234567890";
+const SERVER_TIME: &str = "2005-03-18T01:58:31Z";
+const MEDIA_ID: &str = "0123456789abcdef0123456789abcdef";
+
+struct World {
+    announced: bool,
+    paired: bool,
+    hellos: u32,
+    syncs: u32,
+    medias: u32,
+    png: Vec<u8>,
+}
+
+struct Temp {
+    path: PathBuf,
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+#[test]
+fn pairs_then_downloads_and_keeps_the_loop_offline() {
+    let dir = temp_dir();
+    let ident = Identity::new(DEVICE_ID, SECRET).unwrap();
+    ident.save(&dir.path.join("device.json")).unwrap();
+    let expect = code(SECRET, UNIX_EPOCH + Duration::from_secs(1_111_111_111));
+    assert_eq!(expect, "050471");
+
+    let world = Arc::new(Mutex::new(World {
+        announced: false,
+        paired: false,
+        hellos: 0,
+        syncs: 0,
+        medias: 0,
+        png: png_bytes([10, 20, 30, 255]),
+    }));
+    let stop = Arc::new(AtomicBool::new(false));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = {
+        let world = Arc::clone(&world);
+        let stop = Arc::clone(&stop);
+        thread::spawn(move || serve(listener, world, stop))
+    };
+
+    let mut agent = Agent::start(test_config(&dir.path, port)).unwrap();
+    agent.tick().unwrap();
+    let playback = Playback::load(&dir.path.join(PLAYBACK_FILE))
+        .unwrap()
+        .unwrap();
+    match playback.screen {
+        Screen::Code { code } => assert_eq!(code, "050471"),
+        other => panic!("erwartet den code, bekommen {other:?}"),
+    }
+    assert_eq!(world.lock().unwrap().hellos, 1);
+
+    world.lock().unwrap().paired = true;
+    agent.tick().unwrap();
+    let playback = Playback::load(&dir.path.join(PLAYBACK_FILE))
+        .unwrap()
+        .unwrap();
+    assert_eq!(playback.rotation_degrees, 270);
+    match &playback.screen {
+        Screen::Loop { items } => {
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0].duration_seconds, 12);
+            assert_eq!(items[0].fit, screeno_device::Fit::Contain);
+            assert_eq!(items[0].path, format!("media/{MEDIA_ID}-portrait.png"));
+        }
+        other => panic!("erwartet die schleife, bekommen {other:?}"),
+    }
+    let file = std::fs::read(dir.path.join(format!("media/{MEDIA_ID}-portrait.png"))).unwrap();
+    assert!(file.starts_with(b"\x89PNG"));
+    let image = screeno_device::decode_image(&file).unwrap();
+    assert_eq!(image.pixel(0, 0), [10, 20, 30, 255]);
+
+    agent.tick().unwrap();
+    assert_eq!(world.lock().unwrap().medias, 1);
+
+    let stored = std::fs::read(dir.path.join(PLAYBACK_FILE)).unwrap();
+    stop.store(true, Ordering::SeqCst);
+    server.join().unwrap();
+    let err = agent.tick().unwrap_err();
+    assert!(!err.is_empty());
+    assert_eq!(std::fs::read(dir.path.join(PLAYBACK_FILE)).unwrap(), stored);
+}
+
+#[test]
+fn an_unreachable_server_does_not_replace_playback() {
+    let dir = temp_dir();
+    Identity::new(DEVICE_ID, SECRET)
+        .unwrap()
+        .save(&dir.path.join("device.json"))
+        .unwrap();
+    let playback = Playback::brand(0);
+    Playback::store(&dir.path.join(PLAYBACK_FILE), &playback).unwrap();
+    let before = std::fs::read(dir.path.join(PLAYBACK_FILE)).unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+
+    let mut agent = Agent::start(test_config(&dir.path, port)).unwrap();
+    assert!(agent.tick().is_err());
+    assert_eq!(std::fs::read(dir.path.join(PLAYBACK_FILE)).unwrap(), before);
+}
+
+fn test_config(data: &Path, port: u16) -> Config {
+    Config {
+        server: format!("http://127.0.0.1:{port}"),
+        data: data.to_path_buf(),
+        unpaired_every: Duration::ZERO,
+        paired_every: Duration::ZERO,
+        timeout: Duration::from_secs(2),
+    }
+}
+
+fn temp_dir() -> Temp {
+    static N: AtomicU64 = AtomicU64::new(0);
+    let path = std::env::temp_dir().join(format!(
+        "screeno-agent-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&path).unwrap();
+    Temp { path }
+}
+
+fn serve(listener: TcpListener, world: Arc<Mutex<World>>, stop: Arc<AtomicBool>) {
+    listener.set_nonblocking(true).unwrap();
+    while !stop.load(Ordering::SeqCst) {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                let _ = stream.set_nonblocking(false);
+                let _ = handle(stream, &world);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(_) => break,
+        }
+    }
+}
+
+fn handle(mut stream: TcpStream, world: &Mutex<World>) -> std::io::Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let (head, _body) = read_http(&mut stream)?;
+    let first = head.lines().next().unwrap_or("");
+    if first.starts_with("POST /v1/devices/hello") {
+        world.lock().unwrap().hellos += 1;
+        world.lock().unwrap().announced = true;
+        return respond(&mut stream, 200, "application/json", &unpaired_json());
+    }
+    if first.starts_with("GET /v1/sync") {
+        if header(&head, "X-Device-Id") != Some(DEVICE_ID) {
+            return respond(
+                &mut stream,
+                401,
+                "application/json",
+                br#"{"error":"Anmeldung fehlgeschlagen"}"#,
+            );
+        }
+        let mut state = world.lock().unwrap();
+        state.syncs += 1;
+        if !state.announced {
+            return respond(
+                &mut stream,
+                401,
+                "application/json",
+                br#"{"error":"Anmeldung fehlgeschlagen"}"#,
+            );
+        }
+        let body = if state.paired {
+            paired_json()
+        } else {
+            unpaired_json()
+        };
+        drop(state);
+        return respond(&mut stream, 200, "application/json", &body);
+    }
+    if first.starts_with("GET /v1/media/") {
+        if header(&head, "X-Device-Secret").is_none() {
+            return respond(
+                &mut stream,
+                401,
+                "application/json",
+                br#"{"error":"Anmeldung fehlt"}"#,
+            );
+        }
+        let png = world.lock().unwrap().png.clone();
+        world.lock().unwrap().medias += 1;
+        return respond(&mut stream, 200, "image/png", &png);
+    }
+    respond(&mut stream, 404, "application/json", br#"{"error":"nein"}"#)
+}
+
+fn unpaired_json() -> Vec<u8> {
+    format!(
+        r#"{{"paired":false,"server_time":"{SERVER_TIME}","rotation_degrees":0,"pairing_code":"050471"}}"#
+    )
+    .into_bytes()
+}
+
+fn paired_json() -> Vec<u8> {
+    format!(
+        r#"{{"paired":true,"server_time":"{SERVER_TIME}","rotation_degrees":270,"loop_source":"standard","loop":[{{"duration_seconds":12,"url":"/v1/media/{MEDIA_ID}/portrait","fit":"contain"}}]}}"#
+    )
+    .into_bytes()
+}
+
+fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+    for line in head.lines() {
+        if let Some((key, value)) = line.split_once(':') {
+            if key.eq_ignore_ascii_case(name) {
+                return Some(value.trim());
+            }
+        }
+    }
+    None
+}
+
+fn read_http(stream: &mut TcpStream) -> std::io::Result<(String, Vec<u8>)> {
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 1024];
+    let header_end = loop {
+        let n = stream.read(&mut tmp)?;
+        if n == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "ende",
+            ));
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = find_header_end(&buf) {
+            break pos;
+        }
+        if buf.len() > 65_536 {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "kopf"));
+        }
+    };
+    let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
+    let mut body = buf[header_end + 4..].to_vec();
+    let len = content_length(&head);
+    while body.len() < len {
+        let n = stream.read(&mut tmp)?;
+        if n == 0 {
+            break;
+        }
+        body.extend_from_slice(&tmp[..n]);
+    }
+    body.truncate(len);
+    Ok((head, body))
+}
+
+fn find_header_end(buf: &[u8]) -> Option<usize> {
+    buf.windows(4).position(|w| w == b"\r\n\r\n")
+}
+
+fn content_length(head: &str) -> usize {
+    header(head, "Content-Length")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0)
+}
+
+fn respond(
+    stream: &mut TcpStream,
+    status: u16,
+    content_type: &str,
+    body: &[u8],
+) -> std::io::Result<()> {
+    let reason = match status {
+        200 => "OK",
+        401 => "Unauthorized",
+        _ => "Error",
+    };
+    let head = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes())?;
+    stream.write_all(body)?;
+    Ok(())
+}
+
+fn png_bytes(pixel: [u8; 4]) -> Vec<u8> {
+    let image = image::RgbaImage::from_pixel(1, 1, image::Rgba(pixel));
+    let mut bytes = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut bytes)
+        .write_image(image.as_raw(), 1, 1, image::ExtendedColorType::Rgba8)
+        .unwrap();
+    bytes
+}

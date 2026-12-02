@@ -1,0 +1,969 @@
+// Package store speichert Konten, Geräte, Medien und Schleifen.
+//
+// SQLite reicht für eine Serverinstanz. Sobald mehrere Prozesse gleichzeitig
+// schreiben, wandert dieses Schema nach PostgreSQL. Die Zeiten liegen als
+// Unix-Millisekunden, damit der Vergleich nicht an der Textdarstellung hängt.
+package store
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"screeno/server/internal/domain"
+	"screeno/server/internal/place"
+
+	_ "modernc.org/sqlite"
+)
+
+const deviceCols = `id, secret, account_id, group_id, last_seen_at, paired_at, created_at, orientation, bottom_edge, address, latitude, longitude, timezone`
+
+const accountCols = `id, email, name, role, created_at, address, latitude, longitude, timezone`
+
+const accountColsA = `a.id, a.email, a.name, a.role, a.created_at, a.address, a.latitude, a.longitude, a.timezone`
+
+var (
+	// ErrNotFound heißt, der Datensatz fehlt oder gehört jemand anderem.
+	ErrNotFound = errors.New("store: not found")
+	// ErrEmailTaken heißt, die E-Mail ist schon registriert.
+	ErrEmailTaken = errors.New("store: email taken")
+	// ErrSecretMismatch heißt, die UUID ist bekannt, das Geheimnis aber nicht.
+	ErrSecretMismatch = errors.New("store: secret")
+	// ErrMediaOwner heißt, das Medium gehört nicht zum Account der Gruppe.
+	ErrMediaOwner = errors.New("store: media owner")
+	// ErrGone heißt, das Gerät wurde zwischen Prüfen und Schreiben schon gekoppelt.
+	ErrGone = errors.New("store: gone")
+	// ErrOverlap heißt, das Zeitfenster gilt gleichzeitig mit einem anderen.
+	ErrOverlap = errors.New("store: overlap")
+	// ErrTooMany heißt, die Gruppe hat schon die Obergrenze an Zeitfenstern.
+	ErrTooMany = errors.New("store: too many windows")
+	// ErrAdminExists heißt, es gibt schon einen Administrator.
+	ErrAdminExists = errors.New("store: admin exists")
+)
+
+const (
+	// RoleAdmin ist das Konto der Plattform.
+	RoleAdmin = "admin"
+	// RoleCustomer ist ein Kundenkonto.
+	RoleCustomer = "customer"
+)
+
+// Account ist ein Konto ohne Passwort.
+// Role ist RoleAdmin für die Plattform oder RoleCustomer für einen Betrieb.
+type Account struct {
+	ID        string
+	Email     string
+	Name      string
+	Role      string
+	CreatedAt time.Time
+	Place     place.Place
+}
+
+// Group ist eine Gerätegruppe eines Kunden. Place ist der Standortvorschlag der Gruppe.
+type Group struct {
+	ID        string
+	AccountID string
+	Name      string
+	CreatedAt time.Time
+	Place     place.Place
+}
+
+// Device ist ein Pi. AccountID ist leer, solange er ungepaart ist.
+// Place ist der gespeicherte Standort des Displays, Orientation die Ausrichtung.
+type Device struct {
+	ID          string
+	Secret      string
+	AccountID   string
+	GroupID     string
+	LastSeen    time.Time
+	PairedAt    time.Time
+	HasPair     bool
+	CreatedAt   time.Time
+	Orientation string
+	BottomEdge  string
+	Place       place.Place
+}
+
+// Media ist ein gespeichertes Bild. PortraitPath ist leer, wenn es keine Hochkantfassung gibt.
+type Media struct {
+	ID            string
+	AccountID     string
+	OriginalName  string
+	Format        string
+	LandscapePath string
+	PortraitPath  string
+	SourceWidth   int
+	SourceHeight  int
+	CreatedAt     time.Time
+}
+
+// LoopDraft ist ein Eintrag, den der Kunde in die Schleife setzt. Die Position vergibt der Store.
+type LoopDraft struct {
+	MediaID         string
+	DurationSeconds int
+}
+
+// LoopRow ist ein Eintrag, wie ihn Gerät und Oberfläche lesen.
+type LoopRow struct {
+	Position        int
+	MediaID         string
+	DurationSeconds int
+	HasPortrait     bool
+}
+
+// Store ist die geöffnete Datenbank. Eine Verbindung, damit SQLite sich nicht selbst blockiert.
+type Store struct {
+	db *sql.DB
+}
+
+// Open öffnet die Datei oder legt sie an und spielt das Schema ein.
+func Open(path string) (*Store, error) {
+	db, err := sql.Open("sqlite", filepath.ToSlash(path))
+	if err != nil {
+		return nil, fmt.Errorf("sqlite open: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	s := &Store{db: db}
+	if err := s.init(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// Close gibt die Datenbank frei.
+func (s *Store) Close() error {
+	return s.db.Close()
+}
+
+func (s *Store) init() error {
+	if _, err := s.db.Exec(`PRAGMA foreign_keys = ON`); err != nil {
+		return fmt.Errorf("foreign_keys: %w", err)
+	}
+	if _, err := s.db.Exec(`PRAGMA busy_timeout = 5000`); err != nil {
+		return fmt.Errorf("busy_timeout: %w", err)
+	}
+	var fk int
+	if err := s.db.QueryRow(`PRAGMA foreign_keys`).Scan(&fk); err != nil {
+		return err
+	}
+	if fk != 1 {
+		return errors.New("sqlite: foreign_keys aus")
+	}
+	if err := s.db.Ping(); err != nil {
+		return fmt.Errorf("ping: %w", err)
+	}
+	return migrate(s.db)
+}
+
+func migrate(db *sql.DB) error {
+	version, err := schemaVersion(db)
+	if err != nil {
+		return err
+	}
+	if version < 1 {
+		if err := execScript(db, schemaV1); err != nil {
+			return err
+		}
+		version = 1
+	}
+	if version < 2 {
+		if err := migrateV2(db); err != nil {
+			return err
+		}
+	}
+	if version < 3 {
+		if err := migrateV3(db); err != nil {
+			return err
+		}
+	}
+	if version < 4 {
+		if err := migrateV4(db); err != nil {
+			return err
+		}
+	}
+	if version < 5 {
+		if err := migrateV5(db); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func schemaVersion(db *sql.DB) (int, error) {
+	var name string
+	err := db.QueryRow(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'`).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	var version sql.NullInt64
+	if err := db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil {
+		return 0, err
+	}
+	if !version.Valid {
+		return 0, nil
+	}
+	return int(version.Int64), nil
+}
+
+func execScript(db *sql.DB, script string) error {
+	for _, stmt := range strings.Split(script, ";") {
+		stmt = strings.TrimSpace(stmt)
+		if stmt == "" {
+			continue
+		}
+		if _, err := db.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate: %w", err)
+		}
+	}
+	return nil
+}
+
+func migrateV2(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmts := []string{
+		`CREATE TABLE windows (
+			id TEXT PRIMARY KEY,
+			group_id TEXT NOT NULL REFERENCES device_groups(id),
+			name TEXT NOT NULL,
+			weekdays INTEGER NOT NULL,
+			start_minute INTEGER NOT NULL,
+			end_minute INTEGER NOT NULL,
+			created_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX idx_windows_group ON windows (group_id, start_minute, id)`,
+		`CREATE TABLE loop_items_v2 (
+			id TEXT PRIMARY KEY,
+			group_id TEXT NOT NULL REFERENCES device_groups(id),
+			window_id TEXT REFERENCES windows(id) ON DELETE CASCADE,
+			position INTEGER NOT NULL,
+			media_id TEXT NOT NULL REFERENCES media(id),
+			duration_seconds INTEGER NOT NULL
+		)`,
+		`INSERT INTO loop_items_v2 (id, group_id, window_id, position, media_id, duration_seconds)
+			SELECT id, group_id, NULL, position, media_id, duration_seconds FROM loop_items`,
+		`DROP TABLE loop_items`,
+		`ALTER TABLE loop_items_v2 RENAME TO loop_items`,
+		`CREATE UNIQUE INDEX idx_loop_standard ON loop_items (group_id, position) WHERE window_id IS NULL`,
+		`CREATE UNIQUE INDEX idx_loop_window ON loop_items (window_id, position) WHERE window_id IS NOT NULL`,
+		`CREATE INDEX idx_loop_group ON loop_items (group_id, window_id, position)`,
+		`INSERT INTO schema_migrations (version) VALUES (2)`,
+	}
+	for _, stmt := range stmts {
+		if _, err := tx.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate v2: %w", err)
+		}
+	}
+	return tx.Commit()
+}
+
+func migrateV3(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmts := []string{
+		`ALTER TABLE accounts ADD COLUMN address TEXT`,
+		`ALTER TABLE accounts ADD COLUMN latitude REAL`,
+		`ALTER TABLE accounts ADD COLUMN longitude REAL`,
+		`ALTER TABLE accounts ADD COLUMN timezone TEXT`,
+		`ALTER TABLE device_groups ADD COLUMN address TEXT`,
+		`ALTER TABLE device_groups ADD COLUMN latitude REAL`,
+		`ALTER TABLE device_groups ADD COLUMN longitude REAL`,
+		`ALTER TABLE device_groups ADD COLUMN timezone TEXT`,
+		`ALTER TABLE devices ADD COLUMN orientation TEXT NOT NULL DEFAULT 'landscape'`,
+		`ALTER TABLE devices ADD COLUMN bottom_edge TEXT`,
+		`ALTER TABLE devices ADD COLUMN address TEXT`,
+		`ALTER TABLE devices ADD COLUMN latitude REAL`,
+		`ALTER TABLE devices ADD COLUMN longitude REAL`,
+		`ALTER TABLE devices ADD COLUMN timezone TEXT`,
+		`INSERT INTO schema_migrations (version) VALUES (3)`,
+	}
+	for _, stmt := range stmts {
+		if _, err := tx.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate v3: %w", err)
+		}
+	}
+	return tx.Commit()
+}
+
+func migrateV4(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`ALTER TABLE accounts ADD COLUMN role TEXT NOT NULL DEFAULT 'customer'`); err != nil {
+		return fmt.Errorf("migrate v4: %w", err)
+	}
+	if _, err := tx.Exec(`INSERT INTO schema_migrations (version) VALUES (4)`); err != nil {
+		return fmt.Errorf("migrate v4: %w", err)
+	}
+	return tx.Commit()
+}
+
+func migrateV5(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmts := []string{
+		`ALTER TABLE accounts ADD COLUMN trade_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE accounts ADD COLUMN block_mode TEXT NOT NULL DEFAULT 'own'`,
+		`CREATE TABLE account_blocks (
+			account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+			group_id TEXT NOT NULL,
+			PRIMARY KEY (account_id, group_id)
+		)`,
+		`CREATE TABLE account_categories (
+			account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+			category_id TEXT NOT NULL,
+			want INTEGER NOT NULL CHECK (want IN (0, 1)),
+			PRIMARY KEY (account_id, category_id)
+		)`,
+		`INSERT INTO schema_migrations (version) VALUES (5)`,
+	}
+	for _, stmt := range stmts {
+		if _, err := tx.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate v5: %w", err)
+		}
+	}
+	return tx.Commit()
+}
+
+const schemaV1 = `
+CREATE TABLE schema_migrations (
+  version INTEGER PRIMARY KEY
+);
+
+CREATE TABLE accounts (
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL UNIQUE,
+  password_hash TEXT NOT NULL,
+  name TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE sessions (
+  token TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts(id),
+  expires_at INTEGER NOT NULL
+);
+
+CREATE TABLE device_groups (
+  id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts(id),
+  name TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE devices (
+  id TEXT PRIMARY KEY,
+  secret TEXT NOT NULL,
+  account_id TEXT REFERENCES accounts(id),
+  group_id TEXT REFERENCES device_groups(id),
+  last_seen_at INTEGER NOT NULL,
+  paired_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE media (
+  id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts(id),
+  original_name TEXT NOT NULL,
+  format TEXT NOT NULL,
+  landscape_path TEXT NOT NULL,
+  portrait_path TEXT,
+  source_width INTEGER NOT NULL,
+  source_height INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE loop_items (
+  id TEXT PRIMARY KEY,
+  group_id TEXT NOT NULL REFERENCES device_groups(id),
+  position INTEGER NOT NULL,
+  media_id TEXT NOT NULL REFERENCES media(id),
+  duration_seconds INTEGER NOT NULL,
+  UNIQUE (group_id, position)
+);
+
+CREATE INDEX idx_devices_waiting ON devices (account_id, last_seen_at);
+CREATE INDEX idx_loop_group ON loop_items (group_id, position);
+CREATE INDEX idx_sessions_account ON sessions (account_id);
+
+INSERT INTO schema_migrations (version) VALUES (1);
+`
+
+// CreateAccount legt das Konto und die Gruppe "Alle Geräte" an.
+func (s *Store) CreateAccount(ctx context.Context, email, passwordHash, name string, now time.Time) (Account, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Account{}, err
+	}
+	defer tx.Rollback()
+
+	acc := Account{ID: newID(), Email: email, Name: name, Role: RoleCustomer, CreatedAt: now.UTC()}
+	_, err = tx.ExecContext(ctx,
+		`INSERT INTO accounts (id, email, password_hash, name, role, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		acc.ID, acc.Email, passwordHash, acc.Name, acc.Role, millis(acc.CreatedAt))
+	if isUnique(err) {
+		return Account{}, ErrEmailTaken
+	}
+	if err != nil {
+		return Account{}, err
+	}
+	_, err = tx.ExecContext(ctx,
+		`INSERT INTO device_groups (id, account_id, name, created_at) VALUES (?, ?, ?, ?)`,
+		newID(), acc.ID, domain.DefaultGroupName, millis(acc.CreatedAt))
+	if err != nil {
+		return Account{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Account{}, err
+	}
+	return acc, nil
+}
+
+// CreateAdmin legt das Konto der Plattform an. Es bekommt keine Gerätegruppe.
+// ErrAdminExists, wenn schon ein Administrator existiert.
+func (s *Store) CreateAdmin(ctx context.Context, email, passwordHash, name string, now time.Time) (Account, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Account{}, err
+	}
+	defer tx.Rollback()
+
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM accounts WHERE role = ?`, RoleAdmin).Scan(&n); err != nil {
+		return Account{}, err
+	}
+	if n > 0 {
+		return Account{}, ErrAdminExists
+	}
+	acc := Account{ID: newID(), Email: email, Name: name, Role: RoleAdmin, CreatedAt: now.UTC()}
+	_, err = tx.ExecContext(ctx,
+		`INSERT INTO accounts (id, email, password_hash, name, role, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		acc.ID, acc.Email, passwordHash, acc.Name, acc.Role, millis(acc.CreatedAt))
+	if isUnique(err) {
+		return Account{}, ErrEmailTaken
+	}
+	if err != nil {
+		return Account{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Account{}, err
+	}
+	return acc, nil
+}
+
+// Account liefert ein Konto über seine ID.
+func (s *Store) Account(ctx context.Context, id string) (Account, error) {
+	return s.accountWhere(ctx, `id = ?`, id)
+}
+
+// Customers listet die Kundenkonten, dem Namen nach.
+func (s *Store) Customers(ctx context.Context) ([]Account, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT `+accountCols+` FROM accounts WHERE role = ? ORDER BY name, email`, RoleCustomer)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Account
+	for rows.Next() {
+		acc, err := scanAccount(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, acc)
+	}
+	return out, rows.Err()
+}
+
+// AdminCount zählt die Administratorkonten.
+func (s *Store) AdminCount(ctx context.Context) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM accounts WHERE role = ?`, RoleAdmin).Scan(&n)
+	return n, err
+}
+
+func (s *Store) accountWhere(ctx context.Context, clause, arg string) (Account, error) {
+	acc, err := scanAccount(s.db.QueryRowContext(ctx, `SELECT `+accountCols+` FROM accounts WHERE `+clause, arg))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Account{}, ErrNotFound
+	}
+	return acc, err
+}
+
+// AccountByEmail liefert das Konto und den Passwort-Hash.
+func (s *Store) AccountByEmail(ctx context.Context, email string) (Account, string, error) {
+	acc, err := s.accountWhere(ctx, `email = ?`, email)
+	if err != nil {
+		return Account{}, "", err
+	}
+	var hash string
+	if err := s.db.QueryRowContext(ctx, `SELECT password_hash FROM accounts WHERE id = ?`, acc.ID).Scan(&hash); err != nil {
+		return Account{}, "", err
+	}
+	return acc, hash, nil
+}
+
+// AccountBySession liefert das Konto zu einem noch gültigen Sitzungstoken.
+func (s *Store) AccountBySession(ctx context.Context, token string, now time.Time) (Account, error) {
+	acc, err := scanAccount(s.db.QueryRowContext(ctx, `
+		SELECT `+accountColsA+`
+		FROM sessions s
+		JOIN accounts a ON a.id = s.account_id
+		WHERE s.token = ? AND s.expires_at > ?`, token, millis(now)))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Account{}, ErrNotFound
+	}
+	return acc, err
+}
+
+// CreateSession speichert ein Sitzungstoken.
+func (s *Store) CreateSession(ctx context.Context, accountID, token string, expires time.Time) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO sessions (token, account_id, expires_at) VALUES (?, ?, ?)`,
+		token, accountID, millis(expires))
+	return err
+}
+
+// DeleteSession entfernt ein Sitzungstoken. Ein unbekanntes Token ist kein Fehler.
+func (s *Store) DeleteSession(ctx context.Context, token string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE token = ?`, token)
+	return err
+}
+
+// Announce meldet ein ungepaartes oder bekanntes Gerät. Ein fremdes Geheimnis zur selben UUID wird abgelehnt.
+func (s *Store) Announce(ctx context.Context, id, secret string, now time.Time) (Device, error) {
+	d, err := s.deviceByID(ctx, id)
+	if errors.Is(err, ErrNotFound) {
+		_, insErr := s.db.ExecContext(ctx,
+			`INSERT INTO devices (id, secret, last_seen_at, created_at) VALUES (?, ?, ?, ?)`,
+			id, secret, millis(now), millis(now))
+		if insErr == nil {
+			return s.deviceByID(ctx, id)
+		}
+		if !isUnique(insErr) {
+			return Device{}, insErr
+		}
+		d, err = s.deviceByID(ctx, id)
+	}
+	if err != nil {
+		return Device{}, err
+	}
+	return s.touch(ctx, d, secret, now)
+}
+
+// AuthenticateDevice prüft das Geheimnis und frischt last_seen auf.
+func (s *Store) AuthenticateDevice(ctx context.Context, id, secret string, now time.Time) (Device, error) {
+	d, err := s.deviceByID(ctx, id)
+	if err != nil {
+		return Device{}, err
+	}
+	return s.touch(ctx, d, secret, now)
+}
+
+func (s *Store) touch(ctx context.Context, d Device, secret string, now time.Time) (Device, error) {
+	if subtle.ConstantTimeCompare([]byte(d.Secret), []byte(secret)) != 1 {
+		return Device{}, ErrSecretMismatch
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE devices SET last_seen_at = ? WHERE id = ?`, millis(now), d.ID)
+	if err != nil {
+		return Device{}, err
+	}
+	d.LastSeen = now.UTC()
+	return d, nil
+}
+
+// UnpairedSince liefert Geräte ohne Account, die seit since gesehen wurden.
+func (s *Store) UnpairedSince(ctx context.Context, since time.Time) ([]Device, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT `+deviceCols+`
+		FROM devices
+		WHERE account_id IS NULL AND last_seen_at >= ?`, millis(since))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Device
+	for rows.Next() {
+		d, err := scanDevice(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// Pair hängt ein noch ungepaartes Gerät an den Account und seine Gruppe.
+// Hat das Gerät noch keinen Standort, übernimmt es den Vorschlag der Gruppe, sonst den des Kontos.
+func (s *Store) Pair(ctx context.Context, deviceID, accountID, groupID string, now time.Time) (Device, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Device{}, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `
+		UPDATE devices
+		SET account_id = ?, group_id = ?, paired_at = ?, last_seen_at = ?
+		WHERE id = ? AND account_id IS NULL`,
+		accountID, groupID, millis(now), millis(now), deviceID)
+	if err != nil {
+		return Device{}, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return Device{}, err
+	}
+	if n == 0 {
+		return Device{}, ErrGone
+	}
+	if err := copySuggestion(ctx, tx, deviceID, accountID, groupID); err != nil {
+		return Device{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Device{}, err
+	}
+	return s.deviceByID(ctx, deviceID)
+}
+
+// Devices listet die gekoppelten Geräte des Accounts.
+func (s *Store) Devices(ctx context.Context, accountID string) ([]Device, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT `+deviceCols+`
+		FROM devices
+		WHERE account_id = ?
+		ORDER BY created_at, id`, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Device
+	for rows.Next() {
+		d, err := scanDevice(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// Groups listet die Gruppen des Accounts, älteste zuerst.
+func (s *Store) Groups(ctx context.Context, accountID string) ([]Group, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, account_id, name, created_at, address, latitude, longitude, timezone
+		FROM device_groups
+		WHERE account_id = ?
+		ORDER BY created_at, id`, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Group
+	for rows.Next() {
+		g, err := scanGroup(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+// DefaultGroup ist die zuerst angelegte Gruppe des Accounts.
+func (s *Store) DefaultGroup(ctx context.Context, accountID string) (Group, error) {
+	row := s.db.QueryRowContext(ctx, `
+		SELECT id, account_id, name, created_at, address, latitude, longitude, timezone
+		FROM device_groups
+		WHERE account_id = ?
+		ORDER BY created_at, id
+		LIMIT 1`, accountID)
+	g, err := scanGroup(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Group{}, ErrNotFound
+	}
+	return g, err
+}
+
+// CreateGroup legt eine weitere Gruppe an.
+func (s *Store) CreateGroup(ctx context.Context, accountID, name string, now time.Time) (Group, error) {
+	g := Group{ID: newID(), AccountID: accountID, Name: name, CreatedAt: now.UTC()}
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO device_groups (id, account_id, name, created_at) VALUES (?, ?, ?, ?)`,
+		g.ID, g.AccountID, g.Name, millis(g.CreatedAt))
+	if err != nil {
+		return Group{}, err
+	}
+	return g, nil
+}
+
+// AssignGroup setzt die Gruppe eines gekoppelten Geräts desselben Accounts.
+func (s *Store) AssignGroup(ctx context.Context, accountID, deviceID, groupID string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var devAccount sql.NullString
+	err = tx.QueryRowContext(ctx, `SELECT account_id FROM devices WHERE id = ?`, deviceID).Scan(&devAccount)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if !devAccount.Valid || devAccount.String != accountID {
+		return ErrNotFound
+	}
+	var groupAccount string
+	err = tx.QueryRowContext(ctx, `SELECT account_id FROM device_groups WHERE id = ?`, groupID).Scan(&groupAccount)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if groupAccount != accountID {
+		return ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE devices SET group_id = ? WHERE id = ?`, groupID, deviceID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// InsertMedia speichert die Metadaten. Die Dateien schreibt der Aufrufer vorher.
+func (s *Store) InsertMedia(ctx context.Context, m Media) error {
+	var portrait any
+	if m.PortraitPath != "" {
+		portrait = m.PortraitPath
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO media (
+			id, account_id, original_name, format, landscape_path, portrait_path,
+			source_width, source_height, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.ID, m.AccountID, m.OriginalName, m.Format, m.LandscapePath, portrait,
+		m.SourceWidth, m.SourceHeight, millis(m.CreatedAt))
+	return err
+}
+
+// Media lädt ein Bild über seine ID.
+func (s *Store) Media(ctx context.Context, id string) (Media, error) {
+	row := s.db.QueryRowContext(ctx, `
+		SELECT id, account_id, original_name, format, landscape_path, portrait_path,
+		       source_width, source_height, created_at
+		FROM media WHERE id = ?`, id)
+	return scanMedia(row)
+}
+
+// MediaByAccount listet die Bilder des Accounts, neueste zuerst.
+func (s *Store) MediaByAccount(ctx context.Context, accountID string) ([]Media, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, account_id, original_name, format, landscape_path, portrait_path,
+		       source_width, source_height, created_at
+		FROM media
+		WHERE account_id = ?
+		ORDER BY created_at DESC, id`, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Media
+	for rows.Next() {
+		m, err := scanMedia(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// ReplaceLoop ersetzt die Standard-Schleife einer Gruppe. Fenster-Schleifen bleiben.
+func (s *Store) ReplaceLoop(ctx context.Context, accountID, groupID string, items []LoopDraft) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := ownGroup(ctx, tx, accountID, groupID); err != nil {
+		return err
+	}
+	if err := replaceItems(ctx, tx, accountID, groupID, "", items); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Loop liest die Standard-Schleife einer Gruppe.
+func (s *Store) Loop(ctx context.Context, groupID string) ([]LoopRow, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT li.position, li.media_id, li.duration_seconds, m.portrait_path
+		FROM loop_items li
+		JOIN media m ON m.id = li.media_id
+		WHERE li.group_id = ? AND li.window_id IS NULL
+		ORDER BY li.position`, groupID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanLoopRows(rows)
+}
+
+func scanLoopRows(rows *sql.Rows) ([]LoopRow, error) {
+	var out []LoopRow
+	for rows.Next() {
+		var row LoopRow
+		var portrait sql.NullString
+		if err := rows.Scan(&row.Position, &row.MediaID, &row.DurationSeconds, &portrait); err != nil {
+			return nil, err
+		}
+		row.HasPortrait = portrait.Valid && portrait.String != ""
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) deviceByID(ctx context.Context, id string) (Device, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT `+deviceCols+` FROM devices WHERE id = ?`, id)
+	d, err := scanDevice(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Device{}, ErrNotFound
+	}
+	return d, err
+}
+
+type scanner interface {
+	Scan(dest ...any) error
+}
+
+func scanAccount(sc scanner) (Account, error) {
+	var acc Account
+	var created int64
+	var address, timezone sql.NullString
+	var latitude, longitude sql.NullFloat64
+	err := sc.Scan(&acc.ID, &acc.Email, &acc.Name, &acc.Role, &created, &address, &latitude, &longitude, &timezone)
+	if err != nil {
+		return Account{}, err
+	}
+	acc.CreatedAt = fromMillis(created)
+	acc.Place = readPlace(address, latitude, longitude, timezone)
+	if acc.Role == "" {
+		acc.Role = RoleCustomer
+	}
+	return acc, nil
+}
+
+func scanDevice(sc scanner) (Device, error) {
+	var d Device
+	var account, group, bottom, address, timezone sql.NullString
+	var latitude, longitude sql.NullFloat64
+	var last, created int64
+	var paired sql.NullInt64
+	err := sc.Scan(&d.ID, &d.Secret, &account, &group, &last, &paired, &created,
+		&d.Orientation, &bottom, &address, &latitude, &longitude, &timezone)
+	if err != nil {
+		return Device{}, err
+	}
+	d.AccountID = account.String
+	d.GroupID = group.String
+	d.BottomEdge = bottom.String
+	d.Place = readPlace(address, latitude, longitude, timezone)
+	d.LastSeen = fromMillis(last)
+	d.CreatedAt = fromMillis(created)
+	if paired.Valid {
+		d.HasPair = true
+		d.PairedAt = fromMillis(paired.Int64)
+	}
+	if d.Orientation == "" {
+		d.Orientation = "landscape"
+	}
+	return d, nil
+}
+
+func scanGroup(sc scanner) (Group, error) {
+	var g Group
+	var created int64
+	var address, timezone sql.NullString
+	var latitude, longitude sql.NullFloat64
+	err := sc.Scan(&g.ID, &g.AccountID, &g.Name, &created, &address, &latitude, &longitude, &timezone)
+	if err != nil {
+		return Group{}, err
+	}
+	g.CreatedAt = fromMillis(created)
+	g.Place = readPlace(address, latitude, longitude, timezone)
+	return g, nil
+}
+
+func readPlace(address sql.NullString, latitude, longitude sql.NullFloat64, timezone sql.NullString) place.Place {
+	if !address.Valid || !latitude.Valid || !longitude.Valid || !timezone.Valid {
+		return place.Place{}
+	}
+	if address.String == "" || timezone.String == "" {
+		return place.Place{}
+	}
+	return place.Place{
+		Address:   address.String,
+		Latitude:  latitude.Float64,
+		Longitude: longitude.Float64,
+		Timezone:  timezone.String,
+		Set:       true,
+	}
+}
+
+func scanMedia(sc scanner) (Media, error) {
+	var m Media
+	var portrait sql.NullString
+	var created int64
+	err := sc.Scan(&m.ID, &m.AccountID, &m.OriginalName, &m.Format, &m.LandscapePath, &portrait,
+		&m.SourceWidth, &m.SourceHeight, &created)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Media{}, ErrNotFound
+	}
+	if err != nil {
+		return Media{}, err
+	}
+	m.PortraitPath = portrait.String
+	m.CreatedAt = fromMillis(created)
+	return m, nil
+}
+
+func isUnique(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "UNIQUE")
+}
+
+func newID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(b[:])
+}
+
+func millis(t time.Time) int64 { return t.UTC().UnixMilli() }
+
+func fromMillis(ms int64) time.Time { return time.UnixMilli(ms).UTC() }

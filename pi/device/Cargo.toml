@@ -1,0 +1,16 @@
+[package]
+name = "screeno-device"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Identität, Kopplungscode und Bildaufbau für Agent und Player"
+
+[dependencies]
+data-encoding = "2.6"
+getrandom = "0.2"
+hmac = "0.12"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.10"
+uuid = { version = "1", features = ["v4"] }

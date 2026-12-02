@@ -1,0 +1,552 @@
+{{define "csrf"}}<input type="hidden" name="csrf" value="{{.CSRF}}">{{end}}
+{{define "document"}}
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{if .Title}}{{.Title}} · Screeno{{else}}Screeno{{end}}</title>
+  <link rel="icon" href="/logo.svg" type="image/svg+xml">
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f3f0e8;
+      --paper: #fffdf8;
+      --ink: #1c1915;
+      --muted: #5e584e;
+      --line: #e4dcd0;
+      --accent: #1f6b4a;
+      --button: #1f6b4a;
+      --danger: #8d2b2b;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        color-scheme: dark;
+        --bg: #141311;
+        --paper: #211e1a;
+        --ink: #f3f0e8;
+        --muted: #b7b0a4;
+        --line: #3a342c;
+        --accent: #8ed7b0;
+        --danger: #f0a0a0;
+      }
+      input, select { background: #141311; color: var(--ink); }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font: 16px/1.45 "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+    }
+    a { color: var(--accent); }
+    .wrap { max-width: 40rem; margin: 0 auto; padding: 1.4rem 1.2rem 3rem; }
+    .bar { display: flex; align-items: center; gap: 0.75rem; margin-bottom: 1.1rem; }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.55rem;
+      color: var(--ink);
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      text-decoration: none;
+    }
+    .mark { height: 1.9rem; width: auto; flex: none; display: block; }
+    .who { margin-left: auto; color: var(--muted); }
+    header form { margin: 0; }
+    h1 { font-size: 1.4rem; font-weight: 600; margin: 0 0 0.35rem; }
+    h2 { font-size: 1.05rem; font-weight: 600; margin: 0 0 0.35rem; }
+    p { margin: 0.35rem 0; }
+    .muted { color: var(--muted); }
+    .error { color: var(--danger); margin: 0 0 0.8rem; }
+    .notice { color: var(--accent); margin: 0 0 0.8rem; }
+    .card {
+      background: var(--paper);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 1rem 1.1rem 1.15rem;
+      margin-top: 1rem;
+    }
+    label { display: block; margin: 0.8rem 0 0.25rem; font-size: 0.92rem; }
+    input, select {
+      width: 100%;
+      font: inherit;
+      padding: 0.45rem 0.55rem;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: #fff;
+      color: var(--ink);
+    }
+    fieldset { border: 0; margin: 0.9rem 0 0; padding: 0; }
+    legend, h3 { font-size: 1rem; font-weight: 600; margin: 0 0 0.25rem; padding: 0; }
+    h3 { margin-top: 1rem; }
+    label.check {
+      display: flex;
+      align-items: flex-start;
+      gap: 0.5rem;
+      margin: 0.35rem 0;
+      font-size: 1rem;
+    }
+    label.check input {
+      width: 1rem;
+      height: 1rem;
+      margin: 0.15rem 0 0;
+      padding: 0;
+      flex: none;
+      accent-color: var(--accent);
+    }
+    input.code {
+      max-width: 11rem;
+      font-size: 1.25rem;
+      letter-spacing: 0.25em;
+    }
+    button {
+      font: inherit;
+      background: var(--button);
+      color: #fff;
+      border: 0;
+      border-radius: 8px;
+      padding: 0.5rem 0.9rem;
+      cursor: pointer;
+    }
+    form.card button, .card form button { margin-top: 1rem; }
+    .ads-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.35rem 0.8rem;
+      margin-top: 0.85rem;
+      padding-top: 0.85rem;
+      border-top: 1px solid var(--line);
+    }
+    .ads-row h3, .ads-row p, .ads-row button { margin: 0; }
+    .ads-row h3 { flex: 1 1 100%; }
+    .ads-row p { flex: 1 1 12rem; }
+    dialog.window {
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: var(--paper);
+      color: var(--ink);
+      padding: 1rem 1.1rem 1.15rem;
+      width: min(32rem, calc(100vw - 2rem));
+      max-height: calc(100vh - 2rem);
+      overflow: auto;
+    }
+    dialog.window::backdrop { background: rgb(20 19 17 / 0.45); }
+    dialog.window h2 { margin-top: 0; }
+    dialog.window .actions {
+      display: flex;
+      gap: 0.5rem;
+      align-items: center;
+      position: sticky;
+      bottom: 0;
+      margin-top: 0.8rem;
+      padding-top: 0.8rem;
+      background: var(--paper);
+      border-top: 1px solid var(--line);
+    }
+    dialog.window .actions button { margin-top: 0; }
+    button.quiet {
+      margin: 0;
+      background: transparent;
+      color: var(--ink);
+      border: 1px solid var(--line);
+      padding: 0.35rem 0.7rem;
+    }
+    ul.plain { list-style: none; padding: 0; margin: 0.7rem 0 0; }
+    ul.plain li { padding: 0.4rem 0; border-bottom: 1px solid var(--line); }
+    .table-wrap { overflow-x: auto; margin-top: 0.8rem; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td {
+      text-align: left;
+      vertical-align: top;
+      padding: 0.45rem 0.5rem 0.45rem 0;
+      border-bottom: 1px solid var(--line);
+    }
+    th { color: var(--muted); font-size: 0.85rem; font-weight: 600; }
+    code { font-family: ui-monospace, Consolas, monospace; font-size: 0.86em; word-break: break-all; }
+    p.back { margin-top: 0; }
+    .library { display: grid; grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr)); gap: 0.8rem; margin-top: 0.8rem; }
+    .library article { border: 1px solid var(--line); border-radius: 10px; padding: 0.55rem; }
+    .library img, .spot img { background: #1c1915; object-fit: contain; border-radius: 6px; }
+    .library img { width: 100%; height: 6.75rem; }
+    .spot { display: flex; gap: 0.8rem; align-items: flex-start; padding: 0.7rem 0; border-bottom: 1px solid var(--line); }
+    .spot img { width: 8rem; height: 4.5rem; flex: none; }
+    .tools { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; margin-top: 0.45rem; }
+    .tools form { margin: 0; display: flex; gap: 0.4rem; align-items: center; }
+    .card .tools button { margin-top: 0; }
+    input.seconds { width: 4.5rem; }
+    nav.menu { display: flex; flex-wrap: wrap; gap: 0.35rem; margin-top: 0.9rem; }
+    nav.menu a {
+      color: var(--ink);
+      text-decoration: none;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      padding: 0.28rem 0.75rem;
+    }
+    nav.menu a[aria-current="page"] {
+      background: var(--ink);
+      color: var(--paper);
+      border-color: transparent;
+    }
+    .drop-target {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 0.3rem;
+      margin-top: 0.8rem;
+      padding: 1.15rem 1rem;
+      border: 1.5px dashed var(--line);
+      border-radius: 12px;
+      text-align: center;
+      cursor: pointer;
+    }
+    .drop.dropping .drop-target {
+      border-color: var(--accent);
+      background: color-mix(in srgb, var(--accent) 14%, transparent);
+    }
+    .drop-target input { width: auto; max-width: 100%; margin-top: 0.35rem; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="bar">
+      <a class="brand" href="/">
+        <svg class="mark" viewBox="0 0 46 32" aria-hidden="true">
+          <rect x="1.2" y="13.6" width="28" height="16.8" rx="3.2" fill="var(--paper)" stroke="currentColor" stroke-width="1.8"/>
+          <rect x="4.6" y="17" width="14.2" height="9.4" rx="1.6" fill="var(--accent)"/>
+          <rect x="22.4" y="1.2" width="22.2" height="29.2" rx="3.2" fill="var(--paper)" stroke="currentColor" stroke-width="1.8"/>
+          <rect x="26" y="6.2" width="15" height="15" rx="1.6" fill="var(--accent)"/>
+        </svg>
+        <span>Screeno</span>
+      </a>
+      {{if .Who}}
+      <span class="who">{{.Who}}</span>
+      <form method="post" action="/abmelden">
+        {{template "csrf" .}}
+        <button class="quiet" type="submit">Abmelden</button>
+      </form>
+      {{end}}
+    </header>
+    <main>
+      {{if and .Error (ne .Kind "message") (not .AdsDialog)}}<p class="error">{{.Error}}</p>{{end}}
+      {{if .Notice}}<p class="notice">{{.Notice}}</p>{{end}}
+      {{if eq .Kind "setup"}}
+      <section class="card">
+        <h1>Einrichtung</h1>
+        <p class="muted">Beim ersten Start gibt es noch keinen Administrator. Dieses Konto legt die Kunden an und koppelt die Geräte.</p>
+        <form method="post" action="/einrichten">
+          {{template "csrf" .}}
+          <label for="name">Name</label>
+          <input id="name" name="name" autocomplete="name" required value="{{.FormName}}" autofocus>
+          <label for="email">E-Mail</label>
+          <input id="email" name="email" type="email" autocomplete="username" required value="{{.FormEmail}}">
+          <label for="password">Passwort</label>
+          <input id="password" name="password" type="password" autocomplete="new-password" required>
+          <button type="submit">Administrator anlegen</button>
+        </form>
+      </section>
+      {{else if eq .Kind "login"}}
+      <section class="card">
+        <h1>Anmelden</h1>
+        <form method="post" action="/anmelden">
+          {{template "csrf" .}}
+          <label for="email">E-Mail</label>
+          <input id="email" name="email" type="email" autocomplete="username" required value="{{.FormEmail}}" autofocus>
+          <label for="password">Passwort</label>
+          <input id="password" name="password" type="password" autocomplete="current-password" required>
+          <button type="submit">Anmelden</button>
+        </form>
+      </section>
+      {{else if eq .Kind "customers"}}
+      <section class="card">
+        <h1>Kunden</h1>
+        <p class="muted">Jedes Konto gehört einem Betrieb. Die Geräte hängen danach an diesem Konto.</p>
+        <ul class="plain">
+          {{range .Customers}}
+          <li><a href="/kunden/{{.ID}}">{{.Name}}</a> <span class="muted">{{.Email}}</span></li>
+          {{else}}
+          <li class="muted">Noch kein Kundenkonto.</li>
+          {{end}}
+        </ul>
+      </section>
+      <section class="card">
+        <h2>Neues Kundenkonto</h2>
+        <form method="post" action="/kunden">
+          {{template "csrf" .}}
+          <label for="name">Name</label>
+          <input id="name" name="name" autocomplete="off" required value="{{.FormName}}">
+          <label for="email">E-Mail</label>
+          <input id="email" name="email" type="email" autocomplete="off" required value="{{.FormEmail}}">
+          <label for="password">Passwort</label>
+          <input id="password" name="password" type="password" autocomplete="new-password" required>
+          <button type="submit">Kundenkonto anlegen</button>
+        </form>
+      </section>
+      {{else if eq .Kind "devices"}}
+      <section class="card">
+        {{if .IsAdmin}}<p class="back"><a href="/">Alle Kunden</a></p>{{end}}
+        <h1>{{.Focus.Name}}</h1>
+        <p class="muted">{{.Focus.Email}}</p>
+        <nav class="menu" aria-label="Bereich">
+          <a href="{{.MenuBase}}/geraete"{{if eq .Section "geraete"}} aria-current="page"{{end}}>Geräte</a>
+          <a href="{{.MenuBase}}/bilder"{{if eq .Section "bilder"}} aria-current="page"{{end}}>Bilder</a>
+          <a href="{{.MenuBase}}/schleife"{{if eq .Section "schleife"}} aria-current="page"{{end}}>Schleife</a>
+          <a href="{{.MenuBase}}/werbung"{{if eq .Section "werbung"}} aria-current="page"{{end}}>Werbung</a>
+        </nav>
+      </section>
+      {{if eq .Section "werbung"}}
+      <section class="card">
+        <h2>Gewerbe und Werbung</h2>
+        <p class="muted">Das Gewerbe bestimmt die Wettbewerbsgruppe. Die drei Punkte darunter legen fest, welche fremde Werbung läuft.</p>
+        <form method="post" action="{{.AdsAction}}">
+          {{template "csrf" .}}
+          <input type="hidden" name="part" value="trade">
+          <label for="trade">Gewerbe</label>
+          <select id="trade" name="trade" required>
+            <option value="" disabled {{if not .TradeID}}selected{{end}}>Gewerbe wählen</option>
+            {{range .TradeGroups}}
+            <optgroup label="{{.Name}}">
+              {{range .Trades}}
+              <option value="{{.ID}}"{{if .Selected}} selected{{end}}>{{.Name}}</option>
+              {{end}}
+            </optgroup>
+            {{end}}
+          </select>
+          {{if .OwnGroup}}<p class="muted">Dieses Gewerbe liegt in der Gruppe {{.OwnGroup}}.</p>{{end}}
+          <button type="submit">Speichern</button>
+        </form>
+        {{if .TradeID}}
+        <div class="ads-row">
+          <h3>Gesperrte Wettbewerbsgruppen</h3>
+          <p>{{.BlockSummary}}</p>
+          <button type="button" class="quiet" commandfor="ads-groups" command="show-modal">Ändern</button>
+        </div>
+        <div class="ads-row">
+          <h3>Nur diese Kategorien zeigen</h3>
+          <p>{{.WantSummary}}</p>
+          <button type="button" class="quiet" commandfor="ads-want" command="show-modal">Ändern</button>
+        </div>
+        <div class="ads-row">
+          <h3>Diese Kategorien nicht zeigen</h3>
+          <p>{{.ExcludeSummary}}</p>
+          <button type="button" class="quiet" commandfor="ads-exclude" command="show-modal">Ändern</button>
+        </div>
+        <dialog id="ads-groups" class="window"{{if eq .AdsDialog "groups"}} open{{end}}>
+          <form method="post" action="{{.AdsAction}}">
+            {{template "csrf" .}}
+            <input type="hidden" name="part" value="groups">
+            <h2>Gesperrte Wettbewerbsgruppen</h2>
+            {{if and .Error (eq .AdsDialog "groups")}}<p class="error">{{.Error}}</p>{{end}}
+            <p class="muted">Gesperrt wird immer die ganze Gruppe, nicht ein einzelner Betrieb. Die Liste gilt bei „Diese Gruppen sperren“.</p>
+            <label class="check"><input type="radio" name="block_mode" value="own"{{if eq .BlockMode "own"}} checked{{end}}> Eigene Gruppe sperren</label>
+            <label class="check"><input type="radio" name="block_mode" value="custom"{{if eq .BlockMode "custom"}} checked{{end}}> Diese Gruppen sperren</label>
+            <label class="check"><input type="radio" name="block_mode" value="none"{{if eq .BlockMode "none"}} checked{{end}}> Keine Gruppe sperren</label>
+            {{range .Blocks}}
+            <label class="check"><input type="checkbox" name="block" value="{{.ID}}"{{if .On}} checked{{end}}> {{.Name}}</label>
+            {{end}}
+            <div class="actions">
+              <button type="submit">Speichern</button>
+              <button type="button" class="quiet" commandfor="ads-groups" command="close">Schließen</button>
+            </div>
+          </form>
+        </dialog>
+        <dialog id="ads-want" class="window"{{if eq .AdsDialog "want"}} open{{end}}>
+          <form method="post" action="{{.AdsAction}}">
+            {{template "csrf" .}}
+            <input type="hidden" name="part" value="want">
+            <h2>Nur diese Kategorien zeigen</h2>
+            {{if and .Error (eq .AdsDialog "want")}}<p class="error">{{.Error}}</p>{{end}}
+            <p class="muted">Ohne Haken bleibt jede Kategorie erlaubt, die nicht ausgeschlossen ist.</p>
+            {{range .Wants}}
+            <label class="check"><input type="checkbox" name="want" value="{{.ID}}"{{if .On}} checked{{end}}> {{.Name}}</label>
+            {{end}}
+            <div class="actions">
+              <button type="submit">Speichern</button>
+              <button type="button" class="quiet" commandfor="ads-want" command="close">Schließen</button>
+            </div>
+          </form>
+        </dialog>
+        <dialog id="ads-exclude" class="window"{{if eq .AdsDialog "exclude"}} open{{end}}>
+          <form method="post" action="{{.AdsAction}}">
+            {{template "csrf" .}}
+            <input type="hidden" name="part" value="exclude">
+            <h2>Diese Kategorien nicht zeigen</h2>
+            {{if and .Error (eq .AdsDialog "exclude")}}<p class="error">{{.Error}}</p>{{end}}
+            {{range .Excludes}}
+            <label class="check"><input type="checkbox" name="exclude" value="{{.ID}}"{{if .On}} checked{{end}}> {{.Name}}</label>
+            {{end}}
+            <div class="actions">
+              <button type="submit">Speichern</button>
+              <button type="button" class="quiet" commandfor="ads-exclude" command="close">Schließen</button>
+            </div>
+          </form>
+        </dialog>
+        {{end}}
+      </section>
+      {{else if eq .Section "bilder"}}
+      <section class="card">
+        <h2>Bilder</h2>
+        <p class="muted">JPEG oder PNG. Daraus entsteht die Fassung 1920×1080. Ein hochkantes Bild bekommt zusätzlich 1080×1920.</p>
+        <form class="drop" data-drop method="post" action="{{.UploadAction}}" enctype="multipart/form-data">
+          {{template "csrf" .}}
+          <label class="drop-target">
+            <span>Bilder hierher ziehen oder auswählen</span>
+            <span class="muted">JPEG oder PNG, auch mehrere</span>
+            <input id="file" name="file" type="file" accept="image/jpeg,image/png,.jpg,.jpeg,.png" multiple required>
+          </label>
+          <button type="submit">Hochladen</button>
+        </form>
+        <script>
+          (function () {
+            var form = document.querySelector("form[data-drop]");
+            if (!form) return;
+            var input = form.querySelector('input[type="file"]');
+            var depth = 0;
+            form.addEventListener("dragenter", function (e) {
+              e.preventDefault();
+              depth++;
+              form.classList.add("dropping");
+            });
+            form.addEventListener("dragover", function (e) { e.preventDefault(); });
+            form.addEventListener("dragleave", function (e) {
+              e.preventDefault();
+              depth--;
+              if (depth <= 0) { depth = 0; form.classList.remove("dropping"); }
+            });
+            form.addEventListener("drop", function (e) {
+              e.preventDefault();
+              depth = 0;
+              form.classList.remove("dropping");
+              var files = e.dataTransfer && e.dataTransfer.files;
+              if (!files || !files.length || !input) return;
+              input.files = files;
+              if (form.requestSubmit) form.requestSubmit();
+              else form.submit();
+            });
+          })();
+        </script>
+        {{if .Media}}
+        <div class="library">
+          {{range .Media}}
+          <article>
+            <img src="{{.Preview}}" alt="{{.Name}}">
+            <p>{{.Name}}</p>
+            <p class="muted">{{.Width}}×{{.Height}}{{if .Portrait}}, auch hochkant{{end}}</p>
+            <form method="post" action="{{$.LoopAction}}">
+              {{template "csrf" $}}
+              <input type="hidden" name="op" value="add">
+              <input type="hidden" name="media_id" value="{{.ID}}">
+              <div class="tools">
+                <label>Sekunden <input class="seconds" type="number" name="seconds" min="1" max="30" value="10" required></label>
+                <button type="submit">In die Schleife</button>
+              </div>
+            </form>
+          </article>
+          {{end}}
+        </div>
+        {{else}}
+        <p class="muted">Noch kein Bild.</p>
+        {{end}}
+      </section>
+      {{else if eq .Section "schleife"}}
+      <section class="card">
+        <h2>Schleife</h2>
+        <p class="muted">Standard-Schleife der Gruppe {{.GroupName}}. Sie läuft, wenn kein Zeitfenster greift. Die Geräte holen sie bei der nächsten Verbindung.</p>
+        {{if .Loop}}
+        {{range .Loop}}
+        <div class="spot">
+          <img src="{{.Preview}}" alt="{{.Name}}">
+          <div>
+            <p>{{.Name}}</p>
+            <form method="post" action="{{$.LoopAction}}" class="tools">
+              {{template "csrf" $}}
+              <input type="hidden" name="op" value="duration">
+              <input type="hidden" name="index" value="{{.Index}}">
+              <label>Sekunden <input class="seconds" type="number" name="seconds" min="1" max="30" value="{{.Seconds}}" required></label>
+              <button type="submit">Speichern</button>
+            </form>
+            <div class="tools">
+              {{if not .First}}
+              <form method="post" action="{{$.LoopAction}}">
+                {{template "csrf" $}}
+                <input type="hidden" name="op" value="up">
+                <input type="hidden" name="index" value="{{.Index}}">
+                <button class="quiet" type="submit">Nach oben</button>
+              </form>
+              {{end}}
+              {{if not .Last}}
+              <form method="post" action="{{$.LoopAction}}">
+                {{template "csrf" $}}
+                <input type="hidden" name="op" value="down">
+                <input type="hidden" name="index" value="{{.Index}}">
+                <button class="quiet" type="submit">Nach unten</button>
+              </form>
+              {{end}}
+              <form method="post" action="{{$.LoopAction}}">
+                {{template "csrf" $}}
+                <input type="hidden" name="op" value="remove">
+                <input type="hidden" name="index" value="{{.Index}}">
+                <button class="quiet" type="submit">Entfernen</button>
+              </form>
+            </div>
+          </div>
+        </div>
+        {{end}}
+        <form method="post" action="{{.LoopAction}}">
+          {{template "csrf" .}}
+          <input type="hidden" name="op" value="clear">
+          <button class="quiet" type="submit">Schleife leeren</button>
+        </form>
+        {{else}}
+        <p class="muted">Die Schleife ist leer. Gekoppelte Displays zeigen die Eigenwerbung.</p>
+        {{end}}
+      </section>
+      {{else}}
+      <section class="card">
+        <h2>Geräte</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Gerät</th><th>Gruppe</th><th>Ausrichtung</th><th>Stand</th></tr>
+            </thead>
+            <tbody>
+              {{range .Devices}}
+              <tr>
+                <td><code>{{.ID}}</code></td>
+                <td>{{if .Group}}{{.Group}}{{else}}—{{end}}</td>
+                <td>{{.Orientation}}</td>
+                <td>{{.Seen}}</td>
+              </tr>
+              {{else}}
+              <tr><td colspan="4" class="muted">Noch kein Gerät an diesem Konto.</td></tr>
+              {{end}}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      <section class="card">
+        <h2>Gerät koppeln</h2>
+        {{if .IsAdmin}}
+        <p class="muted">Code vom Display eintragen. Der Kunde kann sich mit derselben E-Mail selbst anmelden.</p>
+        {{else}}
+        <p class="muted">Der Code steht auf dem Display, solange das Gerät den Server erreicht.</p>
+        {{end}}
+        <form method="post" action="{{.Action}}">
+          {{template "csrf" .}}
+          <label for="code">Code</label>
+          <input id="code" class="code" name="code" inputmode="numeric" autocomplete="one-time-code" spellcheck="false" maxlength="8" required value="{{.Code}}">
+          <button type="submit">Koppeln</button>
+        </form>
+      </section>
+      {{end}}
+      {{else}}
+      <p>{{.Error}}</p>
+      {{end}}
+    </main>
+  </div>
+</body>
+</html>
+{{end}}
