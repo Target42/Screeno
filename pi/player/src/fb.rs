@@ -25,6 +25,7 @@ mod linux {
 
     use screeno_device::Rgba;
 
+    use super::{FbFix, FbVar, FBIOGET_FSCREENINFO, FBIOGET_VSCREENINFO};
     use crate::show::Show;
 
     pub fn run(data: &Path) -> Result<(), String> {
@@ -153,21 +154,118 @@ mod linux {
         shifted << channel.offset
     }
 
-    fn var_info(fd: std::os::fd::RawFd) -> Result<libc::fb_var_screeninfo, String> {
-        let mut info: libc::fb_var_screeninfo = unsafe { std::mem::zeroed() };
-        let rc = unsafe { libc::ioctl(fd, libc::FBIOGET_VSCREENINFO, &mut info) };
-        if rc < 0 {
+    fn var_info(fd: std::os::fd::RawFd) -> Result<FbVar, String> {
+        let mut info = FbVar::zeroed();
+        if !ioctl(fd, FBIOGET_VSCREENINFO, &mut info) {
             return Err("Framebuffer nennt seine Auflösung nicht".into());
         }
         Ok(info)
     }
 
-    fn fix_info(fd: std::os::fd::RawFd) -> Result<libc::fb_fix_screeninfo, String> {
-        let mut info: libc::fb_fix_screeninfo = unsafe { std::mem::zeroed() };
-        let rc = unsafe { libc::ioctl(fd, libc::FBIOGET_FSCREENINFO, &mut info) };
-        if rc < 0 {
+    fn fix_info(fd: std::os::fd::RawFd) -> Result<FbFix, String> {
+        let mut info = FbFix::zeroed();
+        if !ioctl(fd, FBIOGET_FSCREENINFO, &mut info) {
             return Err("Framebuffer nennt seine Speicherzeile nicht".into());
         }
         Ok(info)
     }
+
+    fn ioctl<T>(fd: std::os::fd::RawFd, request: u32, value: &mut T) -> bool {
+        let rc = unsafe { libc::ioctl(fd, libc::c_ulong::from(request), value) };
+        rc >= 0
+    }
 }
+
+/// Layout aus `linux/fb.h` für 64-Bit. `libc` 0.2 stellt diese Typen auf
+/// aarch64 nicht bereit. Die Größen sind am Pi-Header geprüft.
+#[cfg(target_os = "linux")]
+const FBIOGET_VSCREENINFO: u32 = 0x4600;
+#[cfg(target_os = "linux")]
+const FBIOGET_FSCREENINFO: u32 = 0x4602;
+
+#[repr(C)]
+struct FbBitfield {
+    offset: u32,
+    length: u32,
+    msb_right: u32,
+}
+
+#[repr(C)]
+struct FbVar {
+    xres: u32,
+    yres: u32,
+    xres_virtual: u32,
+    yres_virtual: u32,
+    xoffset: u32,
+    yoffset: u32,
+    bits_per_pixel: u32,
+    grayscale: u32,
+    red: FbBitfield,
+    green: FbBitfield,
+    blue: FbBitfield,
+    transp: FbBitfield,
+    nonstd: u32,
+    activate: u32,
+    height: u32,
+    width: u32,
+    accel_flags: u32,
+    pixclock: u32,
+    left_margin: u32,
+    right_margin: u32,
+    upper_margin: u32,
+    lower_margin: u32,
+    hsync_len: u32,
+    vsync_len: u32,
+    sync: u32,
+    vmode: u32,
+    rotate: u32,
+    colorspace: u32,
+    reserved: [u32; 4],
+}
+
+#[repr(C)]
+struct FbFix {
+    id: [u8; 16],
+    smem_start: u64,
+    smem_len: u32,
+    kind: u32,
+    type_aux: u32,
+    visual: u32,
+    xpanstep: u16,
+    ypanstep: u16,
+    ywrapstep: u16,
+    pad_line: u16,
+    line_length: u32,
+    pad_mmio: u32,
+    mmio_start: u64,
+    mmio_len: u32,
+    accel: u32,
+    capabilities: u16,
+    reserved: [u16; 2],
+}
+
+#[cfg(target_os = "linux")]
+impl FbVar {
+    fn zeroed() -> Self {
+        unsafe { std::mem::zeroed() }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl FbFix {
+    fn zeroed() -> Self {
+        unsafe { std::mem::zeroed() }
+    }
+}
+
+const _: () = assert!(std::mem::size_of::<FbVar>() == 160);
+const _: () = assert!(std::mem::size_of::<FbFix>() == 80);
+const _: () = assert!(std::mem::offset_of!(FbVar, yres) == 4);
+const _: () = assert!(std::mem::offset_of!(FbVar, xoffset) == 16);
+const _: () = assert!(std::mem::offset_of!(FbVar, bits_per_pixel) == 24);
+const _: () = assert!(std::mem::offset_of!(FbVar, red) == 32);
+const _: () = assert!(std::mem::offset_of!(FbVar, green) == 44);
+const _: () = assert!(std::mem::offset_of!(FbVar, blue) == 56);
+const _: () = assert!(std::mem::offset_of!(FbFix, smem_start) == 16);
+const _: () = assert!(std::mem::offset_of!(FbFix, line_length) == 48);
+const _: () = assert!(std::mem::offset_of!(FbFix, mmio_start) == 56);
