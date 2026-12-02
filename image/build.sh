@@ -143,6 +143,7 @@ install_host_tools() {
     parted dosfstools e2fsprogs rsync \
     qemu-user-static \
     gcc-aarch64-linux-gnu \
+    libc6-dev-arm64-cross \
     openssl fdisk file gawk python3 \
     build-essential pkg-config
   if ! command -v rustup >/dev/null 2>&1; then
