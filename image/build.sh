@@ -146,15 +146,16 @@ install_host_tools() {
     openssl fdisk file gawk python3 \
     build-essential pkg-config
   if ! command -v rustup >/dev/null 2>&1; then
-    apt-get install -y rustup \
-      || curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs \
-        | sh -s -- -y --profile minimal --default-toolchain stable
+    curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs \
+      | sh -s -- -y --profile minimal --default-toolchain stable
   fi
   if [ -f /root/.cargo/env ]; then
     # shellcheck disable=SC1091
     source /root/.cargo/env
   fi
-  if ! rustup show active-toolchain >/dev/null 2>&1; then
+  export PATH="/root/.cargo/bin:${PATH}"
+  # Das Ubuntu-Paket meldet Erfolg, auch wenn keine Toolchain installiert ist.
+  if ! rustup show active-toolchain 2>/dev/null | grep -q .; then
     rustup default stable
   fi
   rustup target add aarch64-unknown-linux-gnu
