@@ -1,0 +1,151 @@
+#!/bin/bash
+# Prüft die Kartendatei ohne Gerät: Partitionen, Dienste, kein Login, Signatur.
+set -euo pipefail
+
+if [ "$#" -ne 3 ]; then
+  echo "Aufruf: check.sh IMAGE UPDATE SIGNATUR" >&2
+  exit 1
+fi
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck disable=SC1091
+source "$ROOT/image/layout.env"
+IMG=$1
+UPDATE=$2
+SIG=$3
+
+if [ "$(id -u)" -ne 0 ]; then
+  exec sudo bash "$0" "$@"
+fi
+
+export BOOT_START BOOT_SECTORS SYSTEM_A_START SYSTEM_SECTORS SYSTEM_B_START DATA_START DATA_SECTORS DISK_ID
+python3 - "$IMG" <<'PY'
+import os, subprocess, sys
+img = sys.argv[1]
+dump = subprocess.check_output(["sfdisk", "-d", img], text=True).lower()
+disk = os.environ["DISK_ID"].lower()
+if f"label-id: 0x{disk}" not in dump:
+    sys.exit("Partitionstabelle hat nicht die Kennung " + disk)
+out = subprocess.check_output(["parted", "-m", img, "unit", "s", "print"], text=True)
+rows = {}
+for line in out.splitlines():
+    parts = line.split(":")
+    if parts and parts[0].isdigit():
+        rows[int(parts[0])] = parts
+expected = {
+    1: (int(os.environ["BOOT_START"]), int(os.environ["BOOT_SECTORS"])),
+    2: (int(os.environ["SYSTEM_A_START"]), int(os.environ["SYSTEM_SECTORS"])),
+    3: (int(os.environ["SYSTEM_B_START"]), int(os.environ["SYSTEM_SECTORS"])),
+    4: (int(os.environ["DATA_START"]), int(os.environ["DATA_SECTORS"])),
+}
+for number, (start, size) in expected.items():
+    row = rows.get(number)
+    if row is None or len(row) < 5:
+        sys.exit(f"Partition {number} fehlt")
+    got_start = int(row[1].rstrip("s"))
+    got_size = int(row[3].rstrip("s"))
+    if got_start != start or got_size != size:
+        sys.exit(f"Partition {number}: Start {got_start} Größe {got_size}")
+if "fat" not in rows[1][4]:
+    sys.exit("Partition 1 ist kein FAT")
+print("ok partitionen")
+PY
+
+actual=$(stat -c %s "$IMG")
+want=$((TOTAL_SECTORS * 512))
+if [ "$actual" -ne "$want" ]; then
+  echo "Imagegröße $actual, erwartet $want" >&2
+  exit 1
+fi
+
+MNT=$(mktemp -d)
+loop=$(losetup -Pf --show "$IMG")
+cleanup() {
+  umount "$MNT/boot" "$MNT/a" "$MNT/b" "$MNT/data" 2>/dev/null \
+    || umount -l "$MNT/boot" "$MNT/a" "$MNT/b" "$MNT/data" 2>/dev/null \
+    || true
+  losetup -d "$loop" 2>/dev/null || true
+  rm -rf "$MNT"
+  [ -n "${raw:-}" ] && rm -f "$raw"
+  [ -n "${part:-}" ] && rm -f "$part"
+  return 0
+}
+trap cleanup EXIT
+mkdir -p "$MNT/boot" "$MNT/a" "$MNT/b" "$MNT/data"
+mount -o ro "${loop}p1" "$MNT/boot"
+mount -o ro "${loop}p2" "$MNT/a"
+mount -o ro "${loop}p3" "$MNT/b"
+mount -o ro "${loop}p4" "$MNT/data"
+
+fail() {
+  echo "Prüfung: $*" >&2
+  exit 1
+}
+
+A=$MNT/a
+cmdline=$(tr -d '\n' < "$MNT/boot/cmdline.txt")
+for tok in "root=PARTUUID=${DISK_ID}-02" ro quiet vt.global_cursor_default=0 logo.nologo \
+  video=HDMI-A-1:1920x1080@60D video=HDMI-A-2:1920x1080@60D; do
+  case " $cmdline " in
+    *" $tok "*) ;;
+    *) fail "cmdline ohne $tok" ;;
+  esac
+done
+case "$cmdline" in
+  *init=*) fail "cmdline startet noch init_resize" ;;
+esac
+[ "$(tr -d '[:space:]' < "$MNT/boot/screeno.slot")" = A ] || fail "Slot ist nicht A"
+[ ! -e "$MNT/boot/ssh" ] || fail "SSH ist über die Bootpartition eingeschaltet"
+[ ! -e "$MNT/boot/userconf.txt" ] || fail "userconf liegt noch auf der Bootpartition"
+grep -q '^disable_splash=1$' "$MNT/boot/config.txt" || fail "disable_splash fehlt"
+echo "ok boot"
+
+file "$A/usr/bin/screeno-agent" | grep -q 'ARM aarch64' || fail "Agent ist nicht aarch64"
+file "$A/usr/bin/screeno-player" | grep -q 'ARM aarch64' || fail "Player ist nicht aarch64"
+[ -x "$A/usr/lib/screeno/data.sh" ] || fail "data.sh fehlt"
+[ -x "$A/usr/sbin/parted" ] || fail "parted fehlt"
+grep -q '^SCREENO_SERVER=http' "$A/etc/screeno/environment" || fail "Serveradresse fehlt"
+grep -q '^SCREENO_DATA=/var/lib/screeno$' "$A/etc/screeno/environment" || fail "Datenpfad fehlt"
+if grep -q -E '127\.0\.0\.1|localhost' "$A/etc/screeno/environment"; then
+  fail "Serveradresse zeigt auf localhost"
+fi
+grep -q '^/dev/root / ext4 defaults,ro' "$A/etc/fstab" || fail "Wurzel ist nicht nur lesbar"
+grep -q "PARTUUID=${DISK_ID}-04 /var/lib/screeno" "$A/etc/fstab" || fail "Datenpartition fehlt in fstab"
+grep -q "PARTUUID=${DISK_ID}-01 /boot/firmware vfat defaults,ro" "$A/etc/fstab" || fail "Boot ist beschreibbar"
+readlink "$A/etc/localtime" | grep -q 'Europe/Berlin' || fail "Zeitzone ist nicht Berlin"
+[ -f "$A/usr/share/screeno/update.pub" ] || fail "öffentlicher Schlüssel fehlt"
+[ -L "$A/etc/systemd/system/multi-user.target.wants/screeno-agent.service" ] || fail "Agent ist nicht eingeschaltet"
+[ -L "$A/etc/systemd/system/multi-user.target.wants/screeno-player.service" ] || fail "Player ist nicht eingeschaltet"
+[ -L "$A/etc/systemd/system/multi-user.target.wants/screeno-data.service" ] || fail "Datendienst ist nicht eingeschaltet"
+[ "$(readlink "$A/etc/systemd/system/ssh.service")" = /dev/null ] || fail "SSH ist nicht maskiert"
+[ "$(readlink "$A/etc/systemd/system/getty@tty1.service")" = /dev/null ] || fail "Anmeldung am Bildschirm ist nicht maskiert"
+if ! find "$A/etc/systemd" "$A/usr/lib/systemd" "$A/lib/systemd" \
+  -path '*/wants/systemd-timesyncd.service' 2>/dev/null | grep -q .; then
+  fail "Zeitsynchronisation ist aus"
+fi
+rootpw=$(awk -F: '$1=="root" {print $2}' "$A/etc/shadow")
+case "$rootpw" in
+  '!'*|"*"*) ;;
+  *) fail "Root ist nicht gesperrt" ;;
+esac
+if awk -F: '$3 >= 1000 && $3 < 65534 {found=1} END {exit !found}' "$A/etc/passwd"; then
+  fail "Es gibt noch ein Benutzerkonto"
+fi
+echo "ok system"
+
+if find "$MNT/b" -mindepth 1 ! -path "$MNT/b/lost+found" ! -path "$MNT/b/lost+found/*" | grep -q .; then
+  fail "System B ist nicht leer"
+fi
+if find "$MNT/data" -mindepth 1 ! -path "$MNT/data/lost+found" ! -path "$MNT/data/lost+found/*" | grep -q .; then
+  fail "Datenpartition ist nicht leer"
+fi
+echo "ok leer"
+
+openssl dgst -sha256 -verify "$A/usr/share/screeno/update.pub" -signature "$SIG" "$UPDATE"
+raw=$(mktemp)
+part=$(mktemp)
+zstd -d -c "$UPDATE" > "$raw"
+dd if="$IMG" of="$part" bs=512 skip="$SYSTEM_A_START" count="$SYSTEM_SECTORS" status=none
+cmp -s "$raw" "$part" || fail "Update-Paket ist nicht System A"
+echo "ok signatur"
+echo "Prüfung bestanden"

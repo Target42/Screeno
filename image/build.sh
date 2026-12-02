@@ -1,0 +1,415 @@
+#!/bin/bash
+# Baut die Kartendatei und das Update-Paket.
+#
+# Läuft auf Linux mit Root, Loop-Geräten und dem Kreuzcompiler für aarch64.
+# SCREENO_SERVER ist die Adresse, die der Pi aufruft.
+# Der private Schlüssel kommt aus SCREENO_SIGNING_KEY, aus
+# SCREENO_SIGNING_KEY_FILE oder aus /etc/screeno/signing.pem.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+cd "$ROOT"
+# shellcheck disable=SC1091
+source "$ROOT/image/layout.env"
+# shellcheck disable=SC1091
+source "$ROOT/image/base.lock"
+
+if [ "$(id -u)" -ne 0 ]; then
+  exec sudo --preserve-env=SCREENO_SERVER,SCREENO_SIGNING_KEY,SCREENO_SIGNING_KEY_FILE,SCREENO_CACHE \
+    bash "$0" "$@"
+fi
+
+WORK=$ROOT/image/work
+OUT=$ROOT/image/out
+CACHE=${SCREENO_CACHE:-/var/cache/screeno}
+KEY=$WORK/signing.pem
+SYS=$WORK/mnt/a
+BOOT=$WORK/mnt/boot
+
+mounts=()
+loops=()
+
+umount_all() {
+  local i
+  for ((i=${#mounts[@]}-1; i>=0; i--)); do
+    umount "${mounts[i]}" 2>/dev/null || umount -l "${mounts[i]}" 2>/dev/null || true
+  done
+  mounts=()
+}
+
+detach_one() {
+  local target=$1 next=() l
+  losetup -d "$target" 2>/dev/null || true
+  for l in "${loops[@]+"${loops[@]}"}"; do
+    [ "$l" = "$target" ] || next+=("$l")
+  done
+  if [ "${#next[@]}" -eq 0 ]; then
+    loops=()
+  else
+    loops=("${next[@]}")
+  fi
+}
+
+detach_all() {
+  local l
+  for l in "${loops[@]+"${loops[@]}"}"; do
+    losetup -d "$l" 2>/dev/null || true
+  done
+  loops=()
+}
+
+cleanup() {
+  umount_all
+  detach_all
+  rm -f "$KEY"
+}
+trap cleanup EXIT
+
+mount_at() {
+  local dev=$1 dest=$2 opts=${3:-}
+  mkdir -p "$dest"
+  if [ -n "$opts" ]; then
+    mount -o "$opts" "$dev" "$dest"
+  else
+    mount "$dev" "$dest"
+  fi
+  mounts+=("$dest")
+}
+
+attach() {
+  local img=$1 loop
+  loop=$(losetup -Pf --show "$img")
+  loops+=("$loop")
+  printf '%s\n' "$loop"
+}
+
+need_space() {
+  local avail
+  avail=$(df -B1 --output=avail "$1" | awk 'END {print $1}')
+  if [ "$avail" -lt "$2" ]; then
+    echo "Zu wenig Platz unter $1: frei $avail, gebraucht $2" >&2
+    exit 1
+  fi
+}
+
+require_server() {
+  case "${SCREENO_SERVER:-}" in
+    http://*|https://*) ;;
+    *)
+      echo "SCREENO_SERVER fehlt. Die Adresse muss mit http:// oder https:// beginnen." >&2
+      exit 1
+      ;;
+  esac
+  case "$SCREENO_SERVER" in
+    *[[:space:]]*|*[\'\"]*)
+      echo "SCREENO_SERVER enthält ungültige Zeichen." >&2
+      exit 1
+      ;;
+    *127.0.0.1*|*localhost*|*"//[::1]"*)
+      echo "SCREENO_SERVER zeigt auf den Build-Rechner. Der Pi braucht die Adresse des Servers im Netz." >&2
+      exit 1
+      ;;
+  esac
+}
+
+load_key() {
+  mkdir -p "$WORK"
+  if [ -n "${SCREENO_SIGNING_KEY_FILE:-}" ]; then
+    if [ ! -s "$SCREENO_SIGNING_KEY_FILE" ]; then
+      echo "Signaturschlüssel fehlt: $SCREENO_SIGNING_KEY_FILE" >&2
+      exit 1
+    fi
+    cp "$SCREENO_SIGNING_KEY_FILE" "$KEY"
+  elif [ -n "${SCREENO_SIGNING_KEY:-}" ]; then
+    printf '%s\n' "$SCREENO_SIGNING_KEY" > "$KEY"
+  elif [ -s /etc/screeno/signing.pem ]; then
+    cp /etc/screeno/signing.pem "$KEY"
+  else
+    echo "Signaturschlüssel fehlt. Ablegen als Gitea-Secret SCREENO_SIGNING_KEY oder als /etc/screeno/signing.pem." >&2
+    echo "Erzeugen: openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:4096 -out signing.pem" >&2
+    exit 1
+  fi
+  tr -d '\r' < "$KEY" > "$KEY.clean"
+  mv "$KEY.clean" "$KEY"
+  chmod 600 "$KEY"
+  openssl pkey -in "$KEY" -noout >/dev/null
+}
+
+install_host_tools() {
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update
+  apt-get install -y --no-install-recommends \
+    curl ca-certificates xz-utils zstd \
+    parted dosfstools e2fsprogs rsync \
+    qemu-user-static \
+    gcc-aarch64-linux-gnu \
+    openssl fdisk file gawk python3 \
+    build-essential pkg-config
+  if ! command -v rustup >/dev/null 2>&1; then
+    apt-get install -y rustup \
+      || curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs \
+        | sh -s -- -y --profile minimal --default-toolchain stable
+  fi
+  if [ -f /root/.cargo/env ]; then
+    # shellcheck disable=SC1091
+    source /root/.cargo/env
+  fi
+  if ! rustup show active-toolchain >/dev/null 2>&1; then
+    rustup default stable
+  fi
+  rustup target add aarch64-unknown-linux-gnu
+}
+
+build_binaries() {
+  echo "Baue Agent und Player für aarch64"
+  export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
+  cargo build --manifest-path "$ROOT/pi/Cargo.toml" --release --target aarch64-unknown-linux-gnu -p screeno-agent
+  cargo build --manifest-path "$ROOT/pi/Cargo.toml" --release --target aarch64-unknown-linux-gnu -p screeno-player --no-default-features
+  local dir=$ROOT/pi/target/aarch64-unknown-linux-gnu/release
+  aarch64-linux-gnu-strip "$dir/screeno-agent" "$dir/screeno-player"
+  file "$dir/screeno-agent" | grep -q 'ARM aarch64'
+  file "$dir/screeno-player" | grep -q 'ARM aarch64'
+}
+
+fetch_base() {
+  mkdir -p "$CACHE"
+  local dest=$CACHE/$BASE_NAME
+  if [ ! -f "$dest" ] || ! printf '%s  %s\n' "$BASE_SHA256" "$dest" | sha256sum -c -; then
+    echo "Lade $BASE_NAME"
+    curl -fL --retry 5 --retry-delay 2 -o "$dest.partial" "$BASE_URL"
+    mv "$dest.partial" "$dest"
+    printf '%s  %s\n' "$BASE_SHA256" "$dest" | sha256sum -c -
+  fi
+  echo "Entpacke das Basis-Image"
+  xz -d -T0 -c "$dest" > "$WORK/base.img"
+  printf '%s  %s\n' "$BASE_IMG_SHA256" "$WORK/base.img" | sha256sum -c -
+}
+
+rewrite_cmdline() {
+  local file=$1 line
+  line=$(tr -d '\n' < "$file")
+  line=${line//console=tty1/console=tty3}
+  line=$(printf '%s' "$line" | sed -E 's/init=[^ ]+//g; s/root=[^ ]+/root=PARTUUID='"$DISK_ID"'-02/')
+  local tok
+  for tok in ro quiet vt.global_cursor_default=0 logo.nologo \
+    video=HDMI-A-1:1920x1080@60D video=HDMI-A-2:1920x1080@60D; do
+    case " $line " in
+      *" $tok "*) ;;
+      *) line="$line $tok" ;;
+    esac
+  done
+  line=$(printf '%s' "$line" | sed -E 's/ +/ /g; s/^ //; s/ $//')
+  printf '%s\n' "$line" > "$file"
+}
+
+mask_unit() {
+  local name=$1
+  ln -sfn /dev/null "$SYS/etc/systemd/system/$name"
+  rm -f "$SYS/etc/systemd/system/multi-user.target.wants/$name"
+  rm -f "$SYS/etc/systemd/system/timers.target.wants/$name"
+  rm -f "$SYS/etc/systemd/system/sockets.target.wants/$name"
+  rm -f "$SYS/etc/systemd/system/getty.target.wants/$name"
+}
+
+enable_unit() {
+  local name=$1
+  mkdir -p "$SYS/etc/systemd/system/multi-user.target.wants"
+  ln -sfn "/usr/lib/systemd/system/$name" \
+    "$SYS/etc/systemd/system/multi-user.target.wants/$name"
+}
+
+customize() {
+  local sha=$1
+  echo "Richte System A ein"
+  install -d -m 0755 \
+    "$SYS/usr/bin" "$SYS/usr/lib/screeno" "$SYS/usr/share/screeno" \
+    "$SYS/etc/screeno" "$SYS/etc/systemd/system" \
+    "$SYS/etc/systemd/journald.conf.d" "$SYS/etc/systemd/logind.conf.d" \
+    "$SYS/etc/systemd/system.conf.d" "$SYS/var/lib/screeno" \
+    "$SYS/var/lib/NetworkManager" "$SYS/var/log" "$SYS/boot/firmware"
+
+  local dir=$ROOT/pi/target/aarch64-unknown-linux-gnu/release
+  install -m 0755 "$dir/screeno-agent" "$SYS/usr/bin/screeno-agent"
+  install -m 0755 "$dir/screeno-player" "$SYS/usr/bin/screeno-player"
+  install -m 0755 "$ROOT/image/data.sh" "$SYS/usr/lib/screeno/data.sh"
+  install -m 0644 "$ROOT/image/systemd/screeno-agent.service" \
+    "$SYS/usr/lib/systemd/system/screeno-agent.service"
+  install -m 0644 "$ROOT/image/systemd/screeno-player.service" \
+    "$SYS/usr/lib/systemd/system/screeno-player.service"
+  install -m 0644 "$ROOT/image/systemd/screeno-data.service" \
+    "$SYS/usr/lib/systemd/system/screeno-data.service"
+  install -m 0644 "$ROOT/image/systemd/journald.conf" \
+    "$SYS/etc/systemd/journald.conf.d/screeno.conf"
+  install -m 0644 "$ROOT/image/systemd/logind.conf" \
+    "$SYS/etc/systemd/logind.conf.d/screeno.conf"
+  install -m 0644 "$ROOT/image/systemd/watchdog.conf" \
+    "$SYS/etc/systemd/system.conf.d/screeno.conf"
+
+  printf 'SCREENO_SERVER=%s\nSCREENO_DATA=/var/lib/screeno\n' "$SCREENO_SERVER" \
+    > "$SYS/etc/screeno/environment"
+  chmod 644 "$SYS/etc/screeno/environment"
+  cat > "$SYS/usr/share/screeno/build.env" <<EOF
+GIT=$sha
+BASE=$BASE_NAME
+SERVER=$SCREENO_SERVER
+EOF
+  openssl pkey -in "$KEY" -pubout -out "$SYS/usr/share/screeno/update.pub"
+  chmod 644 "$SYS/usr/share/screeno/update.pub"
+
+  cat > "$SYS/etc/fstab" <<EOF
+/dev/root / ext4 defaults,ro 0 1
+PARTUUID=${DISK_ID}-01 /boot/firmware vfat defaults,ro 0 2
+PARTUUID=${DISK_ID}-04 /var/lib/screeno ext4 defaults,noatime 0 2
+tmpfs /tmp tmpfs defaults,nosuid,nodev,mode=1777 0 0
+tmpfs /var/tmp tmpfs defaults,nosuid,nodev,mode=1777 0 0
+tmpfs /var/log tmpfs defaults,nosuid,nodev,noatime,mode=0755,size=32m 0 0
+tmpfs /var/lib/NetworkManager tmpfs defaults,nosuid,nodev,noatime,mode=0755,size=16m 0 0
+EOF
+
+  ln -sfn /usr/share/zoneinfo/Europe/Berlin "$SYS/etc/localtime"
+  printf '%s\n' Europe/Berlin > "$SYS/etc/timezone"
+  printf '%s\n' screeno > "$SYS/etc/hostname"
+  if [ -f "$SYS/etc/hosts" ]; then
+    sed -i 's/raspberrypi/screeno/g' "$SYS/etc/hosts"
+  fi
+  rm -f "$SYS/etc/machine-id"
+  : > "$SYS/etc/machine-id"
+  rm -f "$SYS"/etc/ssh/ssh_host_*
+
+  if [ -f "$SYS/etc/resolv.conf" ] || [ -L "$SYS/etc/resolv.conf" ]; then
+    rm -f "$SYS/etc/resolv.conf"
+  fi
+  ln -s /run/NetworkManager/resolv.conf "$SYS/etc/resolv.conf"
+
+  find "$SYS/boot/firmware" -mindepth 1 -delete 2>/dev/null || true
+
+  local name
+  for name in ssh.service ssh.socket getty@tty1.service \
+    serial-getty@ttyAMA0.service serial-getty@ttyS0.service \
+    userconfig.service regenerate_ssh_host_keys.service sshswitch.service \
+    apt-daily.service apt-daily-upgrade.service apt-daily.timer apt-daily-upgrade.timer \
+    man-db.timer logrotate.timer e2scrub_all.timer; do
+    mask_unit "$name"
+  done
+  enable_unit screeno-agent.service
+  enable_unit screeno-player.service
+  enable_unit screeno-data.service
+  if [ ! -e "$SYS/etc/systemd/system/sysinit.target.wants/systemd-timesyncd.service" ] \
+    && [ ! -e "$SYS/usr/lib/systemd/system/sysinit.target.wants/systemd-timesyncd.service" ] \
+    && [ -f "$SYS/usr/lib/systemd/system/systemd-timesyncd.service" ]; then
+    mkdir -p "$SYS/etc/systemd/system/sysinit.target.wants"
+    ln -sfn /usr/lib/systemd/system/systemd-timesyncd.service \
+      "$SYS/etc/systemd/system/sysinit.target.wants/systemd-timesyncd.service"
+  fi
+
+  printf '#!/bin/sh\nexit 101\n' > "$SYS/usr/sbin/policy-rc.d"
+  chmod 755 "$SYS/usr/sbin/policy-rc.d"
+  local qemu
+  qemu=$(command -v qemu-aarch64-static)
+  install -m 0755 "$qemu" "$SYS/usr/bin/qemu-aarch64-static"
+  if [ ! -x "$SYS/usr/sbin/parted" ]; then
+    cp /etc/resolv.conf "$SYS/etc/resolv.conf.host"
+    mount --bind /etc/resolv.conf "$SYS/etc/resolv.conf"
+    chroot "$SYS" apt-get update
+    chroot "$SYS" apt-get install -y --no-install-recommends parted
+    umount "$SYS/etc/resolv.conf"
+    rm -f "$SYS/etc/resolv.conf.host"
+    ln -sfn /run/NetworkManager/resolv.conf "$SYS/etc/resolv.conf"
+    rm -rf "$SYS/var/lib/apt/lists"/*
+  fi
+  chroot "$SYS" passwd -l root
+  awk -F: '$3 >= 1000 && $3 < 65534 {print $1}' "$SYS/etc/passwd" | while read -r user; do
+    [ -n "$user" ] || continue
+    chroot "$SYS" userdel -r "$user" || chroot "$SYS" userdel "$user"
+  done
+  rm -f "$SYS/usr/bin/qemu-aarch64-static" "$SYS/usr/sbin/policy-rc.d"
+}
+
+prepare_boot() {
+  echo "Schreibe die Bootpartition"
+  rewrite_cmdline "$BOOT/cmdline.txt"
+  if ! grep -q '^disable_splash=1$' "$BOOT/config.txt"; then
+    printf '\ndisable_splash=1\n' >> "$BOOT/config.txt"
+  fi
+  cp "$BOOT/config.txt" "$BOOT/tryboot.txt"
+  printf 'A\n' > "$BOOT/screeno.slot"
+  rm -f "$BOOT/ssh" "$BOOT/userconf.txt" "$BOOT/userconf"
+}
+
+require_server
+rm -rf "$WORK" "$OUT"
+mkdir -p "$WORK" "$OUT" "$CACHE"
+load_key
+need_space "$WORK" 17179869184
+install_host_tools
+build_binaries
+fetch_base
+
+echo "Lies das Basis-Image"
+base_loop=$(attach "$WORK/base.img")
+mount_at "${base_loop}p1" "$WORK/base-boot" ro
+mount_at "${base_loop}p2" "$WORK/base-root" ro
+if ! findmnt -n -o FSTYPE "$WORK/base-boot" | grep -q vfat; then
+  echo "Partition 1 des Basis-Images ist kein FAT." >&2
+  exit 1
+fi
+
+echo "Lege die Kartendatei an"
+IMG=$WORK/screeno.img
+truncate -s $((TOTAL_SECTORS * 512)) "$IMG"
+sfdisk "$IMG" <<EOF
+label: dos
+label-id: 0x${DISK_ID}
+unit: sectors
+sector-size: 512
+
+start=${BOOT_START}, size=${BOOT_SECTORS}, type=c, bootable
+start=${SYSTEM_A_START}, size=${SYSTEM_SECTORS}, type=83
+start=${SYSTEM_B_START}, size=${SYSTEM_SECTORS}, type=83
+start=${DATA_START}, size=${DATA_SECTORS}, type=83
+EOF
+card_loop=$(attach "$IMG")
+mkfs.vfat -F 32 -n boot "${card_loop}p1"
+mkfs.ext4 -F -L system-a -m 0 -U 5cee0001-0000-4000-8000-00000000000a "${card_loop}p2"
+mkfs.ext4 -F -L system-b -m 0 -U 5cee0001-0000-4000-8000-00000000000b "${card_loop}p3"
+mkfs.ext4 -F -L data -m 0 -U 5cee0001-0000-4000-8000-00000000000d "${card_loop}p4"
+tune2fs -c 0 -i 0 "${card_loop}p2"
+tune2fs -c 0 -i 0 "${card_loop}p3"
+tune2fs -c 0 -i 0 "${card_loop}p4"
+mount_at "${card_loop}p1" "$BOOT"
+mount_at "${card_loop}p2" "$SYS"
+
+echo "Kopiere das System"
+rsync -aHXS --numeric-ids "$WORK/base-root/" "$SYS/"
+rsync -aH --numeric-ids "$WORK/base-boot/" "$BOOT/"
+umount "$WORK/base-boot" "$WORK/base-root"
+mounts=("$BOOT" "$SYS")
+sync
+detach_one "$base_loop"
+rm -f "$WORK/base.img"
+
+sha=$(git -C "$ROOT" rev-parse --short=12 HEAD)
+customize "$sha"
+prepare_boot
+
+sync
+umount_all
+detach_all
+
+echo "Packe das Update und prüfe das Image"
+dd if="$IMG" of="$WORK/system-a.img" bs=512 skip="$SYSTEM_A_START" count="$SYSTEM_SECTORS" status=none
+zstd -T0 -16 -f "$WORK/system-a.img" -o "$OUT/screeno-$sha-update.img.zst"
+rm -f "$WORK/system-a.img"
+openssl dgst -sha256 -sign "$KEY" -out "$OUT/screeno-$sha-update.img.zst.sig" \
+  "$OUT/screeno-$sha-update.img.zst"
+bash "$ROOT/image/check.sh" "$IMG" "$OUT/screeno-$sha-update.img.zst" \
+  "$OUT/screeno-$sha-update.img.zst.sig"
+
+xz -T0 -6 -c "$IMG" > "$OUT/screeno-$sha.img.xz"
+openssl dgst -sha256 -sign "$KEY" -out "$OUT/screeno-$sha.img.xz.sig" "$OUT/screeno-$sha.img.xz"
+openssl pkey -in "$KEY" -pubout -out "$OUT/screeno-$sha.pub"
+openssl dgst -sha256 -verify "$OUT/screeno-$sha.pub" -signature "$OUT/screeno-$sha.img.xz.sig" \
+  "$OUT/screeno-$sha.img.xz"
+rm -f "$IMG"
+echo "Fertig: $OUT"
+ls -lh "$OUT"

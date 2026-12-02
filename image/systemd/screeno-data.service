@@ -1,0 +1,14 @@
+[Unit]
+Description=Screeno Datenpartition
+DefaultDependencies=no
+After=local-fs.target
+Before=screeno-agent.service screeno-player.service
+RequiresMountsFor=/var/lib/screeno
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/screeno/data.sh
+
+[Install]
+WantedBy=multi-user.target

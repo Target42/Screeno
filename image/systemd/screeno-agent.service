@@ -1,0 +1,15 @@
+[Unit]
+Description=Screeno Agent
+After=network-online.target screeno-data.service
+Wants=network-online.target
+Requires=screeno-data.service
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/screeno/environment
+ExecStart=/usr/bin/screeno-agent
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

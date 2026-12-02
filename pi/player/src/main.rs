@@ -6,6 +6,7 @@
 
 mod fb;
 mod show;
+#[cfg(feature = "window")]
 mod window;
 
 use std::path::PathBuf;
@@ -23,13 +24,25 @@ fn main() {
 
 fn run(data: &std::path::Path, present: &str) -> Result<(), String> {
     match present {
-        "window" => window::run(data, false),
-        "fullscreen" => window::run(data, true),
+        "window" => present_window(data, false),
+        "fullscreen" => present_window(data, true),
         "fb" | "framebuffer" => fb::run(data),
         "auto" => auto(data),
         other => Err(format!(
             "unbekannte ausgabe {other}. Möglich sind auto, window, fullscreen und fb"
         )),
+    }
+}
+
+fn present_window(data: &std::path::Path, fullscreen: bool) -> Result<(), String> {
+    #[cfg(feature = "window")]
+    {
+        return window::run(data, fullscreen);
+    }
+    #[cfg(not(feature = "window"))]
+    {
+        let _ = (data, fullscreen);
+        Err("Fenster gibt es nur auf dem Entwicklungsrechner".into())
     }
 }
 
@@ -41,7 +54,7 @@ fn auto(data: &std::path::Path) -> Result<(), String> {
             Err(err) => eprintln!("framebuffer: {err}"),
         }
     }
-    window::run(data, false)
+    present_window(data, false)
 }
 
 fn env_or(key: &str, fallback: &str) -> String {

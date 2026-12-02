@@ -1,0 +1,49 @@
+name: Image
+
+on:
+  workflow_dispatch:
+    inputs:
+      server:
+        description: Serveradresse, die der Pi aufruft
+        required: false
+        default: ""
+        type: string
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  image:
+    runs-on: image
+    timeout-minutes: 180
+    steps:
+      - name: Quellen holen
+        uses: actions/checkout@v4
+
+      - name: Image bauen
+        env:
+          SCREENO_SERVER: ${{ github.event.inputs.server || vars.SCREENO_SERVER }}
+          SCREENO_SIGNING_KEY: ${{ secrets.SCREENO_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          tmp="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+          key="${tmp}/signing.pem"
+          if [ -n "${SCREENO_SIGNING_KEY:-}" ]; then
+            printf '%s\n' "${SCREENO_SIGNING_KEY}" > "${key}"
+            sudo --preserve-env=SCREENO_SERVER \
+              SCREENO_SIGNING_KEY_FILE="${key}" \
+              bash image/build.sh
+            rm -f "${key}"
+          else
+            sudo --preserve-env=SCREENO_SERVER bash image/build.sh
+          fi
+
+      - name: Dateien ablegen
+        uses: actions/upload-artifact@v4
+        with:
+          name: screeno-image
+          path: image/out/
+          retention-days: 30
+          compression-level: 0
+          if-no-files-found: error

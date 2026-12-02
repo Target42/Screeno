@@ -1,0 +1,15 @@
+[Unit]
+Description=Screeno Player
+After=screeno-data.service
+Requires=screeno-data.service
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/screeno/environment
+Environment=SCREENO_PRESENT=fb
+ExecStart=/usr/bin/screeno-player
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
