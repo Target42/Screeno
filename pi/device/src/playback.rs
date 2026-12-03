@@ -12,6 +12,11 @@ use crate::frame::Fit;
 pub const DEVICE_FILE: &str = "device.json";
 pub const PLAYBACK_FILE: &str = "playback.json";
 
+/// Name des Einrichtungswlans, so wie das Display ihn zeigt.
+pub const SETUP_NOTICE: &str = "WLAN Screeno";
+/// Kurzer WPS-Hinweis. Die Seite sagt dazu die zwei Minuten und die Taste am Router.
+pub const WPS_NOTICE: &str = "WPS am Router";
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Playback {
     pub rotation_degrees: i32,
@@ -24,6 +29,7 @@ pub enum Screen {
     Wait,
     Code { code: String },
     Brand,
+    Notice { text: String },
     Loop { items: Vec<Slide> },
 }
 
@@ -55,6 +61,15 @@ impl Playback {
         Self {
             rotation_degrees: rotation,
             screen: Screen::Brand,
+        }
+    }
+
+    pub fn notice(rotation: i32, text: impl Into<String>) -> Self {
+        Self {
+            rotation_degrees: rotation,
+            screen: Screen::Notice {
+                text: text.into(),
+            },
         }
     }
 

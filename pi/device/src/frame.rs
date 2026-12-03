@@ -111,7 +111,7 @@ pub fn compose_image(fb_w: u32, fb_h: u32, rotation: i32, fit: Fit, image: &Rgba
     orient(viewer, rotation)
 }
 
-/// `compose_text` zeichnet Ziffern oder das Wort Screeno aufrecht in den HDMI-Puffer.
+/// `compose_text` zeichnet Ziffern, das Wort Screeno oder einen WLAN-Hinweis aufrecht in den HDMI-Puffer.
 pub fn compose_text(fb_w: u32, fb_h: u32, rotation: i32, text: &str) -> Rgba {
     let rotation = normalize(rotation);
     let (vw, vh) = viewer_size(fb_w, fb_h, rotation);

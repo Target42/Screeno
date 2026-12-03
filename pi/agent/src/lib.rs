@@ -2,7 +2,8 @@
 //!
 //! Beim ersten Start legt er UUID und Geheimnis an, meldet sich beim Server
 //! und schreibt die Schleife nach `playback.json`. Kommt keine Antwort, bleibt
-//! diese Datei stehen. Der Player spielt damit weiter.
+//! diese Datei stehen. Der Player spielt damit weiter. Ohne LAN und ohne
+//! gespeichertes WLAN öffnet er das Einrichtungswlan und die lokale Seite.
 
 use std::collections::HashSet;
 use std::fs;
@@ -15,6 +16,9 @@ use screeno_device::{
     atomic_write, clamp_seconds, code, media_stem, next_screen, rotation_of, Clock, Fit, Identity,
     Kind, Next, Playback, Screen, Slide, SyncBody, DEVICE_FILE, PAIRING_FRESH, PLAYBACK_FILE,
 };
+
+mod portal;
+mod wifi;
 
 const MAX_MEDIA_BYTES: u64 = 26 * 1024 * 1024;
 
@@ -48,6 +52,7 @@ pub struct Agent {
     last_fetch: Option<Instant>,
     last_ok: Option<Instant>,
     last_note: String,
+    setup: wifi::Setup,
 }
 
 pub fn run() -> Result<(), String> {
@@ -79,21 +84,37 @@ impl Agent {
             last_fetch: None,
             last_ok: None,
             last_note: String::new(),
+            setup: wifi::Setup::spawn(),
         })
     }
 
     pub fn tick(&mut self) -> Result<(), String> {
+        let hint = self.setup.hint();
         if self.due() {
             self.last_fetch = Some(Instant::now());
-            self.fetch()?;
-        } else {
-            self.refresh_code()?;
+            if let Err(err) = self.fetch() {
+                self.show_hint(hint)?;
+                return Err(err);
+            }
+            return Ok(());
         }
+        if self.show_hint(hint)? {
+            return Ok(());
+        }
+        self.refresh_code()?;
         Ok(())
     }
 
+    fn show_hint(&mut self, hint: Option<String>) -> Result<bool, String> {
+        let Some(text) = hint else {
+            return Ok(false);
+        };
+        self.publish(Playback::notice(self.rotation, text), &[])?;
+        Ok(true)
+    }
+
     pub fn wait(&self) -> Duration {
-        if self.paired == Some(false) {
+        if self.setup.hint().is_some() || self.paired == Some(false) {
             return Duration::from_secs(1);
         }
         let every = self.interval();

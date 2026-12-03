@@ -2,7 +2,7 @@
 Description=Screeno Datenpartition
 DefaultDependencies=no
 After=local-fs.target
-Before=screeno-agent.service screeno-player.service
+Before=screeno-agent.service screeno-player.service NetworkManager.service
 RequiresMountsFor=/var/lib/screeno
 
 [Service]

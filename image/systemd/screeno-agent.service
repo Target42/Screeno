@@ -1,7 +1,6 @@
 [Unit]
 Description=Screeno Agent
-After=network-online.target screeno-data.service
-Wants=network-online.target
+After=screeno-data.service
 Requires=screeno-data.service
 
 [Service]

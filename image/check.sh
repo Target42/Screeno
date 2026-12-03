@@ -104,6 +104,17 @@ file "$A/usr/bin/screeno-agent" | grep -q 'ARM aarch64' || fail "Agent ist nicht
 file "$A/usr/bin/screeno-player" | grep -q 'ARM aarch64' || fail "Player ist nicht aarch64"
 [ -x "$A/usr/lib/screeno/data.sh" ] || fail "data.sh fehlt"
 [ -x "$A/usr/sbin/parted" ] || fail "parted fehlt"
+[ "$(readlink "$A/etc/NetworkManager/system-connections")" = /var/lib/screeno/nm ] \
+  || fail "WLAN-Verbindungen liegen nicht auf der Datenpartition"
+grep -q '^address=/#/10.42.0.1$' "$A/etc/NetworkManager/dnsmasq-shared.d/screeno.conf" \
+  || fail "Einrichtungsseite bekommt keine Namensauflösung"
+[ -x "$A/usr/bin/nmcli" ] || fail "NetworkManager fehlt"
+if [ ! -x "$A/usr/sbin/iw" ] && [ ! -x "$A/usr/bin/iw" ]; then
+  fail "iw fehlt"
+fi
+if [ ! -x "$A/usr/sbin/wpa_supplicant" ] && [ ! -x "$A/sbin/wpa_supplicant" ]; then
+  fail "wpa_supplicant fehlt"
+fi
 grep -q '^SCREENO_SERVER=http' "$A/etc/screeno/environment" || fail "Serveradresse fehlt"
 grep -q '^SCREENO_DATA=/var/lib/screeno$' "$A/etc/screeno/environment" || fail "Datenpfad fehlt"
 if grep -q -E '127\.0\.0\.1|localhost' "$A/etc/screeno/environment"; then

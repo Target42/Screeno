@@ -1,4 +1,4 @@
-//! Bitmap 5×7 für den Kopplungscode und das Wort Screeno.
+//! Bitmap 5×7 für den Kopplungscode, das Wort Screeno und die WLAN-Hinweise.
 //! Eine Zeile ist fünf Bit, das höchste der fünf ist links.
 
 pub fn rows(ch: char) -> Option<[u8; 7]> {
@@ -51,6 +51,37 @@ pub fn rows(ch: char) -> Option<[u8; 7]> {
         'r' => [
             0b00000, 0b00000, 0b10110, 0b11001, 0b10000, 0b10000, 0b10000,
         ],
+        ' ' => [0, 0, 0, 0, 0, 0, 0],
+        'A' => [
+            0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001,
+        ],
+        'L' => [
+            0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111,
+        ],
+        'N' => [
+            0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001,
+        ],
+        'P' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000,
+        ],
+        'R' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001,
+        ],
+        'W' => [
+            0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b10101, 0b01010,
+        ],
+        'a' => [
+            0b00000, 0b00000, 0b01110, 0b00001, 0b01111, 0b10001, 0b01111,
+        ],
+        'm' => [
+            0b00000, 0b00000, 0b11010, 0b10101, 0b10101, 0b10001, 0b10001,
+        ],
+        't' => [
+            0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0b00100, 0b00011,
+        ],
+        'u' => [
+            0b00000, 0b00000, 0b10001, 0b10001, 0b10001, 0b10011, 0b01101,
+        ],
         _ => return None,
     })
 }
@@ -66,5 +97,16 @@ mod tests {
         assert_eq!(digit[6], 0b01110);
         assert!(rows('S').is_some());
         assert!(rows('x').is_none());
+    }
+
+    #[test]
+    fn wlan_notices_fit_on_the_display() {
+        for text in [crate::SETUP_NOTICE, crate::WPS_NOTICE] {
+            assert!(
+                text.chars().all(|ch| rows(ch).is_some()),
+                "{text}"
+            );
+            assert!(text.chars().any(|ch| rows(ch).unwrap().iter().any(|row| *row != 0)));
+        }
     }
 }

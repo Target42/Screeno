@@ -112,7 +112,7 @@ impl Show {
         match self.playback.screen.clone() {
             Screen::Wait => Paint::Wait,
             Screen::Brand => wordmark(rotation),
-            Screen::Code { code } => Paint::Text {
+            Screen::Code { code } | Screen::Notice { text: code } => Paint::Text {
                 rotation,
                 text: code,
             },

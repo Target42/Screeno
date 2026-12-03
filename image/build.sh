@@ -327,16 +327,30 @@ EOF
       "$SYS/etc/systemd/system/sysinit.target.wants/systemd-timesyncd.service"
   fi
 
+  install -d -m 0755 "$SYS/etc/NetworkManager/dnsmasq-shared.d"
+  if [ -d "$SYS/etc/NetworkManager/system-connections" ] \
+    && [ ! -L "$SYS/etc/NetworkManager/system-connections" ]; then
+    rm -rf "$SYS/etc/NetworkManager/system-connections"
+  fi
+  ln -sfn /var/lib/screeno/nm "$SYS/etc/NetworkManager/system-connections"
+  install -m 0644 "$ROOT/image/nm/screeno.conf" \
+    "$SYS/etc/NetworkManager/dnsmasq-shared.d/screeno.conf"
+
   printf '#!/bin/sh\nexit 101\n' > "$SYS/usr/sbin/policy-rc.d"
   chmod 755 "$SYS/usr/sbin/policy-rc.d"
   local qemu
+  local -a pkgs=()
   qemu=$(command -v qemu-aarch64-static)
   install -m 0755 "$qemu" "$SYS/usr/bin/qemu-aarch64-static"
-  if [ ! -x "$SYS/usr/sbin/parted" ]; then
+  chroot "$SYS" sh -c 'command -v parted >/dev/null' || pkgs+=(parted)
+  chroot "$SYS" sh -c 'command -v iw >/dev/null' || pkgs+=(iw)
+  chroot "$SYS" sh -c 'command -v wpa_supplicant >/dev/null' || pkgs+=(wpasupplicant)
+  chroot "$SYS" sh -c 'command -v nmcli >/dev/null' || pkgs+=(network-manager)
+  if [ "${#pkgs[@]}" -gt 0 ]; then
     cp /etc/resolv.conf "$SYS/etc/resolv.conf.host"
     mount --bind /etc/resolv.conf "$SYS/etc/resolv.conf"
     chroot "$SYS" apt-get update
-    chroot "$SYS" apt-get install -y --no-install-recommends parted
+    chroot "$SYS" apt-get install -y --no-install-recommends "${pkgs[@]}"
     umount "$SYS/etc/resolv.conf"
     rm -f "$SYS/etc/resolv.conf.host"
     ln -sfn /run/NetworkManager/resolv.conf "$SYS/etc/resolv.conf"

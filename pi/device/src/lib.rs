@@ -16,7 +16,8 @@ pub use clock::{parse_rfc3339, Clock};
 pub use frame::{compose_image, compose_text, decode_image, Fit, Rgba, FRAME_H, FRAME_W};
 pub use identity::Identity;
 pub use playback::{
-    atomic_write, clamp_seconds, Playback, Screen, Slide, DEVICE_FILE, PLAYBACK_FILE,
+    atomic_write, clamp_seconds, Playback, Screen, Slide, DEVICE_FILE, PLAYBACK_FILE, SETUP_NOTICE,
+    WPS_NOTICE,
 };
 pub use sync::{media_stem, next_screen, rotation_of, Kind, Next, SyncBody};
 pub use totp::{canonical_secret, code};

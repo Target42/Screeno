@@ -9,6 +9,9 @@ if ! findmnt -n "$mp" >/dev/null 2>&1; then
   exit 1
 fi
 
+mkdir -p "$mp/nm"
+chmod 700 "$mp/nm"
+
 src=$(findmnt -n -o SOURCE "$mp")
 disk=
 part=
