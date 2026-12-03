@@ -112,6 +112,7 @@ fi
 grep -q '^/dev/root / ext4 defaults,ro' "$A/etc/fstab" || fail "Wurzel ist nicht nur lesbar"
 grep -q "PARTUUID=${DISK_ID}-04 /var/lib/screeno" "$A/etc/fstab" || fail "Datenpartition fehlt in fstab"
 grep -q "PARTUUID=${DISK_ID}-01 /boot/firmware vfat defaults,ro" "$A/etc/fstab" || fail "Boot ist beschreibbar"
+grep -q '^tmpfs /var/lib/systemd/timesync tmpfs ' "$A/etc/fstab" || fail "Uhr kann ihren Stand nicht speichern"
 readlink "$A/etc/localtime" | grep -q 'Europe/Berlin' || fail "Zeitzone ist nicht Berlin"
 [ -f "$A/usr/share/screeno/update.pub" ] || fail "öffentlicher Schlüssel fehlt"
 [ -L "$A/etc/systemd/system/multi-user.target.wants/screeno-agent.service" ] || fail "Agent ist nicht eingeschaltet"
@@ -119,8 +120,9 @@ readlink "$A/etc/localtime" | grep -q 'Europe/Berlin' || fail "Zeitzone ist nich
 [ -L "$A/etc/systemd/system/multi-user.target.wants/screeno-data.service" ] || fail "Datendienst ist nicht eingeschaltet"
 [ "$(readlink "$A/etc/systemd/system/ssh.service")" = /dev/null ] || fail "SSH ist nicht maskiert"
 [ "$(readlink "$A/etc/systemd/system/getty@tty1.service")" = /dev/null ] || fail "Anmeldung am Bildschirm ist nicht maskiert"
-if ! find "$A/etc/systemd" "$A/usr/lib/systemd" "$A/lib/systemd" \
-  -path '*/wants/systemd-timesyncd.service' 2>/dev/null | grep -q .; then
+sync=$(find "$A/etc/systemd" "$A/usr/lib/systemd" \
+  -path '*.wants/systemd-timesyncd.service' -print -quit 2>/dev/null || true)
+if [ -z "$sync" ] || [ "$(readlink "$sync")" = /dev/null ]; then
   fail "Zeitsynchronisation ist aus"
 fi
 rootpw=$(awk -F: '$1=="root" {print $2}' "$A/etc/shadow")

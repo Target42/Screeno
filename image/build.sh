@@ -287,8 +287,10 @@ tmpfs /tmp tmpfs defaults,nosuid,nodev,mode=1777 0 0
 tmpfs /var/tmp tmpfs defaults,nosuid,nodev,mode=1777 0 0
 tmpfs /var/log tmpfs defaults,nosuid,nodev,noatime,mode=0755,size=32m 0 0
 tmpfs /var/lib/NetworkManager tmpfs defaults,nosuid,nodev,noatime,mode=0755,size=16m 0 0
+tmpfs /var/lib/systemd/timesync tmpfs defaults,nosuid,nodev,noatime,mode=0755,size=1m 0 0
 EOF
 
+  mkdir -p "$SYS/var/lib/systemd/timesync"
   ln -sfn /usr/share/zoneinfo/Europe/Berlin "$SYS/etc/localtime"
   printf '%s\n' Europe/Berlin > "$SYS/etc/timezone"
   printf '%s\n' screeno > "$SYS/etc/hostname"
