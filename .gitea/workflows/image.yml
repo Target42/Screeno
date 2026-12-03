@@ -40,10 +40,11 @@ jobs:
           fi
 
       - name: Dateien ablegen
-        uses: actions/upload-artifact@v4
+        # Gitea 1.26 schließt den Block-Upload von v4 bei großen Dateien
+        # mit "Error list chunks" ab. v3 überträgt die Dateien am Stück.
+        uses: actions/upload-artifact@v3
         with:
           name: screeno-image
           path: image/out/
           retention-days: 30
-          compression-level: 0
           if-no-files-found: error
