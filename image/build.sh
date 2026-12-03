@@ -19,6 +19,11 @@ if [ "$(id -u)" -ne 0 ]; then
     bash "$0" "$@"
 fi
 
+# Der Workflow startet dieses Skript mit sudo. Die erzeugten Dateien müssen
+# danach dem Runner gehören, sonst kann er das Arbeitsverzeichnis nicht löschen.
+CALLER_UID=${SUDO_UID:-}
+CALLER_GID=${SUDO_GID:-}
+
 WORK=$ROOT/image/work
 OUT=$ROOT/image/out
 CACHE=${SCREENO_CACHE:-/var/cache/screeno}
@@ -58,10 +63,26 @@ detach_all() {
   loops=()
 }
 
+# Gibt Arbeitsdateien an den Aufrufer zurück. Eingehängte Systempartitionen
+# werden nicht angefasst.
+give_back() {
+  [ -n "$CALLER_UID" ] || return 0
+  local path
+  for path in "$OUT" "$ROOT/pi/target"; do
+    [ -e "$path" ] || continue
+    chown -R "$CALLER_UID:$CALLER_GID" "$path" || true
+  done
+  if [ -e "$WORK" ] && ! findmnt -R -n "$WORK" >/dev/null 2>&1; then
+    chown -R "$CALLER_UID:$CALLER_GID" "$WORK" || true
+  fi
+  return 0
+}
+
 cleanup() {
   umount_all
   detach_all
   rm -f "$KEY"
+  give_back
 }
 trap cleanup EXIT
 
