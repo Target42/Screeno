@@ -20,7 +20,7 @@ jobs:
       - name: Quellen holen
         uses: actions/checkout@v4
 
-      - name: Image bauen
+      - name: Image und Stick bauen
         env:
           SCREENO_SERVER: ${{ github.event.inputs.server || vars.SCREENO_SERVER }}
           SCREENO_SIGNING_KEY: ${{ secrets.SCREENO_SIGNING_KEY }}
@@ -38,6 +38,7 @@ jobs:
           else
             sudo --preserve-env=SCREENO_SERVER bash image/build.sh
           fi
+          bash image/stick.sh
 
       - name: Dateien ablegen
         # Gitea 1.26 schließt den Block-Upload von v4 bei großen Dateien

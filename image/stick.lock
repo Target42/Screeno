@@ -1,0 +1,11 @@
+# Alpine 3.23.8 für den Pi 5. openssl, libssl und libcrypto liegen in diesem
+# Tarball. xz liegt dort nicht und kommt als Paket dazu.
+ALPINE_URL=https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/aarch64/alpine-rpi-3.23.8-aarch64.tar.gz
+ALPINE_NAME=alpine-rpi-3.23.8-aarch64.tar.gz
+ALPINE_SHA256=b8e6298889deac0382df24e5d94362def5558825c55c7c0f4e538244aa9daa56
+XZ_URL=https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/xz-5.8.4-r0.apk
+XZ_NAME=xz-5.8.4-r0.apk
+XZ_SHA256=3444ffbe42727c198217ca6dba587e44aa5b17cdbe24310c7acb7765bbfc47e5
+XZ_LIBS_URL=https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/xz-libs-5.8.4-r0.apk
+XZ_LIBS_NAME=xz-libs-5.8.4-r0.apk
+XZ_LIBS_SHA256=55cec0880e1d06049147cd295a7c8a2909a668fc58a00c187741f3a16c25c55d

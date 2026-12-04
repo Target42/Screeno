@@ -452,3 +452,4 @@ openssl dgst -sha256 -verify "$OUT/screeno-$sha.pub" -signature "$OUT/screeno-$s
 rm -f "$IMG"
 echo "Fertig: $OUT"
 ls -lh "$OUT"
+echo "Stick: bash image/stick.sh"

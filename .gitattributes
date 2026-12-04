@@ -3,3 +3,5 @@
 *.yml text eol=lf
 image/layout.env text eol=lf
 image/base.lock text eol=lf
+image/stick.lock text eol=lf
+image/stick/** text eol=lf

@@ -1,0 +1,53 @@
+#!/bin/sh
+# Startet das Schreiben, sobald der Stick eingehängt ist.
+set -eu
+
+say() {
+  printf '%s\n' "$1"
+  printf '%s\n' "$1" > /dev/tty1 2>/dev/null || true
+}
+hold() {
+  while true; do
+    sleep 3600
+  done
+}
+found() {
+  [ -n "$1" ] && [ -f "$1/screeno.img.xz" ] && [ -f "$1/screeno/write.sh" ]
+}
+
+root=
+i=0
+while [ "$i" -lt 60 ]; do
+  for d in /media/* /mnt/*; do
+    if found "$d"; then
+      root=$d
+      break
+    fi
+  done
+  if [ -n "$root" ]; then
+    break
+  fi
+  for dev in /dev/sd[a-z]1 /dev/nvme[0-9]n1p1; do
+    [ -b "$dev" ] || continue
+    mkdir -p /mnt/stick
+    if mount -o ro "$dev" /mnt/stick 2>/dev/null; then
+      if found /mnt/stick; then
+        root=/mnt/stick
+        break
+      fi
+      umount /mnt/stick 2>/dev/null || true
+    fi
+  done
+  if [ -n "$root" ]; then
+    break
+  fi
+  i=$((i + 1))
+  sleep 1
+done
+
+if [ -z "$root" ]; then
+  say "Die Stick-Daten wurden nicht gefunden."
+  hold
+fi
+
+exec /bin/sh "$root/screeno/write.sh" "$root"

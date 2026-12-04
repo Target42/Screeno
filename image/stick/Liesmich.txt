@@ -1,0 +1,3 @@
+Diese Dateien auf den USB-Stick kopieren.
+Sie liegen direkt auf dem Stick, nicht in einem Ordner.
+Der Stick ist mit FAT32 formatiert.
