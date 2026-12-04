@@ -51,7 +51,10 @@ need_space() {
 }
 
 fetch() {
-  local url=$1 name=$2 sum=$3 dest=$CACHE/$name
+  local url=$1
+  local name=$2
+  local sum=$3
+  local dest=$CACHE/$name
   if [ ! -f "$dest" ] || ! printf '%s  %s\n' "$sum" "$dest" | sha256sum -c -; then
     echo "Lade $name"
     curl -fL --retry 5 --retry-delay 2 -o "$dest.partial" "$url"
