@@ -59,23 +59,31 @@ openssl dgst -sha256 -verify "$DIR/screeno.pub" \
 echo "ok signatur"
 
 bash "$DIR/screeno/decide.sh" --test
-tar -tzf "$DIR/localhost.apkovl.tar.gz" | grep -q '^etc/local.d/screeno.start$' || fail "Startdienst fehlt"
-tar -tzf "$DIR/localhost.apkovl.tar.gz" | grep -q '^etc/runlevels/default/local$' || fail "local ist nicht eingeschaltet"
-tar -tzf "$DIR/localhost.apkovl.tar.gz" | grep -q '^usr/bin/openssl$' || fail "openssl fehlt im Alpine"
-tar -tzf "$DIR/localhost.apkovl.tar.gz" | grep -q '^usr/bin/xz$' || fail "xz fehlt im Alpine"
-tar -tzf "$DIR/localhost.apkovl.tar.gz" | grep -q '^usr/lib/libcrypto.so.3$' || fail "libcrypto fehlt"
-tar -tzf "$DIR/localhost.apkovl.tar.gz" | grep -q '^usr/lib/libssl.so.3$' || fail "libssl fehlt"
-tar -tzf "$DIR/localhost.apkovl.tar.gz" | grep -q 'usr/lib/liblzma.so.5' || fail "liblzma fehlt"
+# grep -q schließt die Pipe sofort. Mit pipefail gilt tar dann als Fehler,
+# obwohl der Eintrag im Archiv steht.
+members=$(tar -tzf "$DIR/localhost.apkovl.tar.gz" | sed 's|^\./||')
+need() {
+  grep -Fxq "$1" <<< "$members" || fail "$2"
+}
+need "etc/local.d/screeno.start" "Startdienst fehlt"
+need "etc/runlevels/default/local" "local ist nicht eingeschaltet"
+need "usr/bin/openssl" "openssl fehlt im Alpine"
+need "usr/bin/xz" "xz fehlt im Alpine"
+need "usr/lib/libcrypto.so.3" "libcrypto fehlt"
+need "usr/lib/libssl.so.3" "libssl fehlt"
+grep -Fq 'usr/lib/liblzma.so.5' <<< "$members" || fail "liblzma fehlt"
 inittab=$(tar -xOf "$DIR/localhost.apkovl.tar.gz" etc/inittab)
-printf '%s\n' "$inittab" | grep -q 'openrc default' || fail "OpenRC startet nicht"
-if printf '%s\n' "$inittab" | grep -q getty; then
+grep -q 'openrc default' <<< "$inittab" || fail "OpenRC startet nicht"
+if grep -q getty <<< "$inittab"; then
   fail "Anmeldung am Bildschirm ist eingeschaltet"
 fi
 tools=$(mktemp -d)
 tar -xOf "$DIR/localhost.apkovl.tar.gz" usr/bin/openssl > "$tools/openssl"
 tar -xOf "$DIR/localhost.apkovl.tar.gz" usr/bin/xz > "$tools/xz"
-file "$tools/openssl" | grep -q 'ARM aarch64' || fail "openssl ist nicht aarch64"
-file "$tools/xz" | grep -q 'ARM aarch64' || fail "xz ist nicht aarch64"
+openssl_kind=$(file "$tools/openssl")
+xz_kind=$(file "$tools/xz")
+grep -q 'ARM aarch64' <<< "$openssl_kind" || fail "openssl ist nicht aarch64"
+grep -q 'ARM aarch64' <<< "$xz_kind" || fail "xz ist nicht aarch64"
 rm -rf "$tools"
 echo "ok alpine"
 echo "Prüfung bestanden"
