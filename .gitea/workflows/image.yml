@@ -20,7 +20,7 @@ jobs:
       - name: Quellen holen
         uses: actions/checkout@v4
 
-      - name: Image und Stick bauen
+      - name: Images und Sticks für Pi 4 und Pi 5 bauen
         env:
           SCREENO_SERVER: ${{ github.event.inputs.server || vars.SCREENO_SERVER }}
           SCREENO_SIGNING_KEY: ${{ secrets.SCREENO_SIGNING_KEY }}

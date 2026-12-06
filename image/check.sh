@@ -10,6 +10,8 @@ fi
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 # shellcheck disable=SC1091
 source "$ROOT/image/layout.env"
+# shellcheck disable=SC1091
+source "$ROOT/image/board.sh"
 IMG=$1
 UPDATE=$2
 SIG=$3
@@ -98,6 +100,18 @@ esac
 [ ! -e "$MNT/boot/ssh" ] || fail "SSH ist über die Bootpartition eingeschaltet"
 [ ! -e "$MNT/boot/userconf.txt" ] || fail "userconf liegt noch auf der Bootpartition"
 grep -q '^disable_splash=1$' "$MNT/boot/config.txt" || fail "disable_splash fehlt"
+[ -s "$MNT/boot/screeno.board" ] || fail "Modell fehlt"
+board=$(tr -d '[:space:]' < "$MNT/boot/screeno.board")
+board_ok "$board" || fail "Modell $board"
+want=$(board_dtb "$board")
+prefix=$(board_dtb_prefix "$board")
+[ -f "$MNT/boot/$want" ] || fail "Gerätbaum $want fehlt"
+if [ -n "$(find "$MNT/boot" -maxdepth 1 -name '*.dtb' ! -name "${prefix}*.dtb" -print -quit)" ]; then
+  fail "Gerätbaum eines anderen Modells liegt im Image"
+fi
+[ -s "$A/usr/share/screeno/board" ] || fail "Modell im System fehlt"
+[ "$(tr -d '[:space:]' < "$A/usr/share/screeno/board")" = "$board" ] || fail "System nennt ein anderes Modell"
+grep -q "^BOARD=${board}$" "$A/usr/share/screeno/build.env" || fail "BOARD fehlt"
 echo "ok boot"
 
 file "$A/usr/bin/screeno-agent" | grep -q 'ARM aarch64' || fail "Agent ist nicht aarch64"

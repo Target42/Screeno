@@ -22,7 +22,7 @@ Der Server hält zu jedem Spot eine Fassung quer, 1920×1080. Liefert der Kunde 
 
 - **Bild:** JPEG oder PNG in der Größe der Fassung. Die Anzeigedauer steht im Plan. Voreingestellt sind 10 Sekunden. Die Obergrenze ist die maximale Spotlänge.
 - **Bildfolge:** geordnete Bilder in der Größe der Fassung. Die Dauer der Folge steht im Plan, voreingestellt sind 10 Sekunden, und wird gleichmäßig auf die Bilder verteilt. Der Plan kann einzelnen Bildern eine eigene Zeit geben. Die Summe bleibt innerhalb der maximalen Spotlänge.
-- **Video:** MP4 mit H.264 in der Größe der Fassung. Der Pi 5 decodiert H.264 in dieser Größe auf dem Prozessor. Das Video spielt einmal durch. Seine Länge ist die Spieldauer.
+- **Video:** MP4 mit H.264 in der Größe der Fassung. Der Pi 4 decodiert die querformatige Fassung, 1920×1080, in der Hardware. Die hochkantige Fassung, 1080×1920, decodiert er auf dem Prozessor. Der Pi 5 decodiert H.264 in beiden Größen auf dem Prozessor. Das Video spielt einmal durch. Seine Länge ist die Spieldauer.
 
 ## Ausspielung
 

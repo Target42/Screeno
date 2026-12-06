@@ -2,8 +2,9 @@
 # Stellt die Dateien zusammen, die auf den USB-Stick kopiert werden.
 #
 # Läuft auf Linux mit Root. Die Kartendatei kommt aus image/build.sh.
-# Aufruf: stick.sh [image/out/screeno-<stand>.img.xz]
-# Ergebnis: image/out/stick/
+# Aufruf: stick.sh [pi4|pi5|image/out/screeno-<stand>-pi4.img.xz]
+# Ohne Argument entstehen beide Sticks.
+# Ergebnis: image/out/stick-pi4/ und image/out/stick-pi5/
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -12,6 +13,8 @@ cd "$ROOT"
 source "$ROOT/image/layout.env"
 # shellcheck disable=SC1091
 source "$ROOT/image/stick.lock"
+# shellcheck disable=SC1091
+source "$ROOT/image/board.sh"
 
 if [ "$(id -u)" -ne 0 ]; then
   exec sudo --preserve-env=SCREENO_CACHE bash "$0" "$@"
@@ -24,7 +27,6 @@ WORK=$ROOT/image/work/stick
 CACHE=${SCREENO_CACHE:-/var/cache/screeno}
 TREE=$WORK/tree
 OVERLAY=$WORK/overlay
-STICK=$OUT/stick
 
 give_back() {
   [ -n "$CALLER_UID" ] || return 0
@@ -142,121 +144,164 @@ if missing:
 PY
 }
 
-shopt -s nullglob
-if [ "$#" -gt 1 ]; then
-  echo "Aufruf: stick.sh [KARTENDATEI.img.xz]" >&2
-  exit 1
-fi
-if [ "$#" -eq 1 ]; then
-  card=$1
-else
-  sha=$(git -C "$ROOT" rev-parse --short=12 HEAD)
-  card=$OUT/screeno-$sha.img.xz
-fi
-card=$(cd "$(dirname "$card")" && pwd)/$(basename "$card")
-base=$(basename "$card")
-case "$base" in
-  screeno-????????????.img.xz)
-    sha=${base#screeno-}
-    sha=${sha%.img.xz}
-    ;;
-  *)
-    echo "Name muss screeno-<stand>.img.xz sein: $base" >&2
-    exit 1
-    ;;
-esac
-sig=$OUT/screeno-$sha.img.xz.sig
-pub=$OUT/screeno-$sha.pub
-for f in "$card" "$sig" "$pub"; do
-  if [ ! -s "$f" ]; then
-    echo "Fehlt: $f. Zuerst image/build.sh ausführen." >&2
+prepare_stick_boot() {
+  local board=$1
+  local prefix dtb tmp f
+  prefix=$(board_dtb_prefix "$board")
+  dtb=$(board_dtb "$board")
+  find "$TREE" -maxdepth 1 -name '*.dtb' ! -name "${prefix}*.dtb" -delete
+  for f in boot/vmlinuz-rpi boot/initramfs-rpi boot/modloop-rpi \
+    "$dtb" config.txt cmdline.txt; do
+    if [ ! -f "$TREE/$f" ]; then
+      echo "Alpine ohne $f" >&2
+      exit 1
+    fi
+  done
+  if [ "$board" = pi5 ]; then
+    # Der Bootloader liest das aus config.txt, bevor er den USB-Start an einem
+    # schwächeren Netzteil verwirft.
+    if ! grep -q '^usb_max_current_enable=1$' "$TREE/config.txt"; then
+      tmp=$(mktemp)
+      {
+        printf '%s\n' "usb_max_current_enable=1"
+        cat "$TREE/config.txt"
+      } > "$tmp"
+      mv "$tmp" "$TREE/config.txt"
+    fi
+    if ! grep -q '^disable_splash=1$' "$TREE/config.txt"; then
+      printf '\n%s\n' "disable_splash=1" >> "$TREE/config.txt"
+    fi
+    printf '%s\n' "usb_max_current_enable=1" "disable_splash=1" > "$TREE/usercfg.txt"
+  else
+    tmp=$(mktemp)
+    grep -v '^usb_max_current_enable=' "$TREE/config.txt" > "$tmp" || true
+    mv "$tmp" "$TREE/config.txt"
+    if ! grep -q '^disable_splash=1$' "$TREE/config.txt"; then
+      printf '\n%s\n' "disable_splash=1" >> "$TREE/config.txt"
+    fi
+    printf '%s\n' "disable_splash=1" > "$TREE/usercfg.txt"
+  fi
+}
+
+assemble_stick() {
+  local board=$1
+  local card=$2
+  local base sha sig pub card_bytes want got stick f
+  board_ok "$board" || exit 1
+  card=$(cd "$(dirname "$card")" && pwd)/$(basename "$card")
+  base=$(basename "$card")
+  case "$base" in
+    screeno-????????????-pi4.img.xz|screeno-????????????-pi5.img.xz) ;;
+    *)
+      echo "Name muss screeno-<stand>-pi4.img.xz oder screeno-<stand>-pi5.img.xz sein: $base" >&2
+      exit 1
+      ;;
+  esac
+  sha=${base#screeno-}
+  sha=${sha%-pi4.img.xz}
+  sha=${sha%-pi5.img.xz}
+  sig=$OUT/screeno-$sha-$board.img.xz.sig
+  pub=$OUT/screeno-$sha.pub
+  stick=$OUT/stick-$board
+  for f in "$card" "$sig" "$pub"; do
+    if [ ! -s "$f" ]; then
+      echo "Fehlt: $f. Zuerst image/build.sh ausführen." >&2
+      exit 1
+    fi
+  done
+
+  rm -rf "$WORK"
+  mkdir -p "$WORK" "$OUT" "$CACHE" "$TREE" "$OVERLAY"
+  card_bytes=$(stat -c %s "$card")
+  if [ "$card_bytes" -ge $((4 * 1024 * 1024 * 1024 - 1)) ]; then
+    echo "Die Kartendatei passt nicht auf ein FAT32. Der Stick kann sie nicht tragen." >&2
     exit 1
   fi
-done
+  need_space "$(dirname "$WORK")" $((card_bytes * 3 + 2147483648))
+  install_host_tools
+
+  printf 'screeno' > "$WORK/tiny"
+  xz -c "$WORK/tiny" > "$WORK/tiny.xz"
+  if [ "$(xz_uncompressed "$WORK/tiny.xz")" != 7 ]; then
+    echo "xz -l --robot hat nicht die erwarteten Spalten." >&2
+    exit 1
+  fi
+  want=$((TOTAL_SECTORS * 512))
+  got=$(xz_uncompressed "$card")
+  if [ "$got" != "$want" ]; then
+    echo "Kartendatei ist $got Byte groß, erwartet $want." >&2
+    exit 1
+  fi
+  openssl dgst -sha256 -verify "$pub" -signature "$sig" "$card"
+
+  echo "Lade Alpine für $(board_label "$board")"
+  fetch "$ALPINE_URL" "$ALPINE_NAME" "$ALPINE_SHA256"
+  fetch "$XZ_URL" "$XZ_NAME" "$XZ_SHA256"
+  fetch "$XZ_LIBS_URL" "$XZ_LIBS_NAME" "$XZ_LIBS_SHA256"
+  tar -xzf "$CACHE/$ALPINE_NAME" -C "$TREE"
+  prepare_stick_boot "$board"
+
+  shopt -s nullglob
+  local ossl ssl crypto
+  ossl=("$TREE"/apks/aarch64/openssl-*.apk)
+  ssl=("$TREE"/apks/aarch64/libssl3-*.apk)
+  crypto=("$TREE"/apks/aarch64/libcrypto3-*.apk)
+  if [ "${#ossl[@]}" -ne 1 ] || [ "${#ssl[@]}" -ne 1 ] || [ "${#crypto[@]}" -ne 1 ]; then
+    echo "Alpine-Paket für openssl fehlt." >&2
+    exit 1
+  fi
+
+  echo "Packe openssl und xz ins Alpine"
+  extract_tools "${ossl[0]}" "${ssl[0]}" "${crypto[0]}" \
+    "$CACHE/$XZ_NAME" "$CACHE/$XZ_LIBS_NAME"
+  install -D -m 0755 "$ROOT/image/stick/screeno.start" "$OVERLAY/etc/local.d/screeno.start"
+  install -D -m 0644 "$ROOT/image/stick/inittab" "$OVERLAY/etc/inittab"
+  mkdir -p "$OVERLAY/etc/runlevels/default"
+  ln -s /etc/init.d/local "$OVERLAY/etc/runlevels/default/local"
+  tar --owner=0 --group=0 -C "$OVERLAY" -czf "$TREE/localhost.apkovl.tar.gz" etc usr
+
+  install -D -m 0755 "$ROOT/image/stick/write.sh" "$TREE/screeno/write.sh"
+  install -D -m 0755 "$ROOT/image/stick/decide.sh" "$TREE/screeno/decide.sh"
+  install -m 0644 "$ROOT/image/stick/Liesmich.txt" "$TREE/Liesmich.txt"
+  printf '\n%s\n' "Dieses Image ist für den $(board_label "$board")." >> "$TREE/Liesmich.txt"
+  printf '%s\n' "$board" > "$TREE/screeno.board"
+  cp "$card" "$TREE/screeno.img.xz"
+  cp "$sig" "$TREE/screeno.img.xz.sig"
+  cp "$pub" "$TREE/screeno.pub"
+  printf '%s\n' "$want" > "$TREE/screeno.img.size"
+  # Die Pakete stecken im Alpine. Auf dem Stick liegen nur die Startdateien.
+  rm -rf "$TREE/apks"
+  rewrite_cmdline "$TREE/cmdline.txt"
+
+  echo "Prüfe die Stick-Dateien"
+  bash "$ROOT/image/stick-check.sh" "$TREE"
+  rm -rf "$stick"
+  mkdir -p "$OUT"
+  cp -a "$TREE"/. "$stick/"
+  echo "Fertig: $stick"
+  ls -lh "$stick"
+}
 
 bash "$ROOT/image/stick/decide.sh" --test
 
-rm -rf "$WORK"
-mkdir -p "$WORK" "$OUT" "$CACHE" "$TREE" "$OVERLAY"
-card_bytes=$(stat -c %s "$card")
-if [ "$card_bytes" -ge $((4 * 1024 * 1024 * 1024 - 1)) ]; then
-  echo "Die Kartendatei passt nicht auf ein FAT32. Der Stick kann sie nicht tragen." >&2
-  exit 1
+if [ "$#" -eq 0 ]; then
+  set -- pi4 pi5
 fi
-need_space "$(dirname "$WORK")" $((card_bytes * 3 + 2147483648))
-install_host_tools
-
-printf 'screeno' > "$WORK/tiny"
-xz -c "$WORK/tiny" > "$WORK/tiny.xz"
-if [ "$(xz_uncompressed "$WORK/tiny.xz")" != 7 ]; then
-  echo "xz -l --robot hat nicht die erwarteten Spalten." >&2
-  exit 1
+if [ "$#" -eq 1 ] && [ "$1" != pi4 ] && [ "$1" != pi5 ]; then
+  card=$1
+  base=$(basename "$card")
+  case "$base" in
+    *-pi4.img.xz) assemble_stick pi4 "$card" ;;
+    *-pi5.img.xz) assemble_stick pi5 "$card" ;;
+    *)
+      echo "Aufruf: stick.sh [pi4|pi5|KARTENDATEI.img.xz]" >&2
+      exit 1
+      ;;
+  esac
+else
+  sha=$(git -C "$ROOT" rev-parse --short=12 HEAD)
+  for board in "$@"; do
+    board_ok "$board" || exit 1
+    assemble_stick "$board" "$OUT/screeno-$sha-$board.img.xz"
+  done
 fi
-want=$((TOTAL_SECTORS * 512))
-got=$(xz_uncompressed "$card")
-if [ "$got" != "$want" ]; then
-  echo "Kartendatei ist $got Byte groß, erwartet $want." >&2
-  exit 1
-fi
-openssl dgst -sha256 -verify "$pub" -signature "$sig" "$card"
-
-echo "Lade Alpine"
-fetch "$ALPINE_URL" "$ALPINE_NAME" "$ALPINE_SHA256"
-fetch "$XZ_URL" "$XZ_NAME" "$XZ_SHA256"
-fetch "$XZ_LIBS_URL" "$XZ_LIBS_NAME" "$XZ_LIBS_SHA256"
-tar -xzf "$CACHE/$ALPINE_NAME" -C "$TREE"
-
-for f in boot/vmlinuz-rpi boot/initramfs-rpi boot/modloop-rpi \
-  bcm2712-rpi-5-b.dtb config.txt cmdline.txt; do
-  if [ ! -f "$TREE/$f" ]; then
-    echo "Alpine ohne $f" >&2
-    exit 1
-  fi
-done
-ossl=("$TREE"/apks/aarch64/openssl-*.apk)
-ssl=("$TREE"/apks/aarch64/libssl3-*.apk)
-crypto=("$TREE"/apks/aarch64/libcrypto3-*.apk)
-if [ "${#ossl[@]}" -ne 1 ] || [ "${#ssl[@]}" -ne 1 ] || [ "${#crypto[@]}" -ne 1 ]; then
-  echo "Alpine-Paket für openssl fehlt." >&2
-  exit 1
-fi
-
-# Der Bootloader liest das aus config.txt, bevor er den USB-Start an einem
-# schwächeren Netzteil verwirft.
-if ! grep -q '^usb_max_current_enable=1$' "$TREE/config.txt"; then
-  tmp=$(mktemp)
-  {
-    printf '%s\n' "usb_max_current_enable=1" "disable_splash=1"
-    cat "$TREE/config.txt"
-  } > "$tmp"
-  mv "$tmp" "$TREE/config.txt"
-fi
-printf '%s\n' "usb_max_current_enable=1" "disable_splash=1" > "$TREE/usercfg.txt"
-rewrite_cmdline "$TREE/cmdline.txt"
-
-echo "Packe openssl und xz ins Alpine"
-extract_tools "${ossl[0]}" "${ssl[0]}" "${crypto[0]}" \
-  "$CACHE/$XZ_NAME" "$CACHE/$XZ_LIBS_NAME"
-install -D -m 0755 "$ROOT/image/stick/screeno.start" "$OVERLAY/etc/local.d/screeno.start"
-install -D -m 0644 "$ROOT/image/stick/inittab" "$OVERLAY/etc/inittab"
-mkdir -p "$OVERLAY/etc/runlevels/default"
-ln -s /etc/init.d/local "$OVERLAY/etc/runlevels/default/local"
-tar --owner=0 --group=0 -C "$OVERLAY" -czf "$TREE/localhost.apkovl.tar.gz" etc usr
-
-install -D -m 0755 "$ROOT/image/stick/write.sh" "$TREE/screeno/write.sh"
-install -D -m 0755 "$ROOT/image/stick/decide.sh" "$TREE/screeno/decide.sh"
-install -m 0644 "$ROOT/image/stick/Liesmich.txt" "$TREE/Liesmich.txt"
-cp "$card" "$TREE/screeno.img.xz"
-cp "$sig" "$TREE/screeno.img.xz.sig"
-cp "$pub" "$TREE/screeno.pub"
-printf '%s\n' "$want" > "$TREE/screeno.img.size"
-# Die Pakete stecken im Alpine. Auf dem Stick liegen nur die Startdateien.
-rm -rf "$TREE/apks"
-
-echo "Prüfe die Stick-Dateien"
-bash "$ROOT/image/stick-check.sh" "$TREE"
-rm -rf "$STICK"
-mkdir -p "$OUT"
-cp -a "$TREE"/. "$STICK/"
-echo "Fertig: $STICK"
-ls -lh "$STICK"

@@ -10,6 +10,8 @@ fi
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 # shellcheck disable=SC1091
 source "$ROOT/image/layout.env"
+# shellcheck disable=SC1091
+source "$ROOT/image/board.sh"
 bash "$ROOT/image/stick/decide.sh" --test
 
 if [ "$#" -eq 0 ]; then
@@ -27,8 +29,27 @@ fail() {
   exit 1
 }
 
-grep -q '^usb_max_current_enable=1$' "$DIR/config.txt" || fail "USB-Start am schwachen Netzteil fehlt"
 grep -q '^disable_splash=1$' "$DIR/config.txt" || fail "disable_splash fehlt"
+[ -s "$DIR/screeno.board" ] || fail "Modell fehlt"
+board=$(tr -d '[:space:]' < "$DIR/screeno.board")
+board_ok "$board" || fail "Modell $board"
+want=$(board_dtb "$board")
+prefix=$(board_dtb_prefix "$board")
+[ -f "$DIR/$want" ] || fail "Gerätbaum $want fehlt"
+if [ -n "$(find "$DIR" -maxdepth 1 -name '*.dtb' ! -name "${prefix}*.dtb" -print -quit)" ]; then
+  fail "Gerätbaum eines anderen Modells liegt auf dem Stick"
+fi
+label=$(board_label "$board")
+grep -q "Dieses Image ist für den ${label}." "$DIR/Liesmich.txt" || fail "Liesmich nennt das Modell nicht"
+if [ "$board" = pi5 ]; then
+  grep -q '^usb_max_current_enable=1$' "$DIR/config.txt" || fail "USB-Start am schwachen Netzteil fehlt"
+  grep -q '^usb_max_current_enable=1$' "$DIR/usercfg.txt" || fail "USB-Start fehlt in usercfg"
+else
+  if grep -q '^usb_max_current_enable=' "$DIR/config.txt" \
+    || grep -q '^usb_max_current_enable=' "$DIR/usercfg.txt"; then
+    fail "Pi 4 setzt die Stromgrenze des Pi 5"
+  fi
+fi
 cmdline=$(tr -d '\n' < "$DIR/cmdline.txt")
 for tok in modules=loop,squashfs,sd-mod,usb-storage console=tty1 \
   video=HDMI-A-1:1920x1080@60D video=HDMI-A-2:1920x1080@60D; do
@@ -40,8 +61,8 @@ done
 case " $cmdline " in
   *" quiet "*) fail "cmdline ist still" ;;
 esac
-for f in boot/vmlinuz-rpi boot/initramfs-rpi boot/modloop-rpi bcm2712-rpi-5-b.dtb \
-  screeno.img.xz screeno.img.xz.sig screeno.pub screeno.img.size \
+for f in boot/vmlinuz-rpi boot/initramfs-rpi boot/modloop-rpi \
+  screeno.img.xz screeno.img.xz.sig screeno.pub screeno.img.size screeno.board \
   screeno/write.sh screeno/decide.sh localhost.apkovl.tar.gz usercfg.txt Liesmich.txt; do
   [ -f "$DIR/$f" ] || fail "$f fehlt"
 done

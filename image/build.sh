@@ -1,5 +1,9 @@
 #!/bin/bash
-# Baut die Kartendatei und das Update-Paket.
+# Baut die Kartendateien und die Update-Pakete.
+#
+# Aufruf: build.sh [pi4|pi5 ...]
+# Ohne Argument entstehen beide Modelle. Binärdateien und das Basis-Image
+# werden einmal gebaut, danach bekommt jedes Modell seinen Gerätbaum.
 #
 # Läuft auf Linux mit Root, Loop-Geräten und dem Kreuzcompiler für aarch64.
 # SCREENO_SERVER ist die Adresse, die der Pi aufruft.
@@ -13,6 +17,8 @@ cd "$ROOT"
 source "$ROOT/image/layout.env"
 # shellcheck disable=SC1091
 source "$ROOT/image/base.lock"
+# shellcheck disable=SC1091
+source "$ROOT/image/board.sh"
 
 if [ "$(id -u)" -ne 0 ]; then
   exec sudo --preserve-env=SCREENO_SERVER,SCREENO_SIGNING_KEY,SCREENO_SIGNING_KEY_FILE,SCREENO_CACHE \
@@ -375,6 +381,69 @@ prepare_boot() {
   rm -f "$BOOT/ssh" "$BOOT/userconf.txt" "$BOOT/userconf"
 }
 
+stash_dtbs() {
+  mkdir -p "$WORK/dtbs"
+  find "$BOOT" -maxdepth 1 -name '*.dtb' -exec cp -a {} "$WORK/dtbs/" \;
+}
+
+apply_board() {
+  local board=$1
+  local prefix dtb found
+  board_ok "$board"
+  prefix=$(board_dtb_prefix "$board")
+  dtb=$(board_dtb "$board")
+  echo "Lege den Gerätbaum für $(board_label "$board") auf die Karte"
+  find "$BOOT" -maxdepth 1 -name '*.dtb' -delete
+  found=0
+  while IFS= read -r -d '' src; do
+    cp -a "$src" "$BOOT/"
+    found=1
+  done < <(find "$WORK/dtbs" -maxdepth 1 -name "${prefix}*.dtb" -print0)
+  if [ "$found" != 1 ] || [ ! -f "$BOOT/$dtb" ]; then
+    echo "Basis-Image ohne $dtb" >&2
+    exit 1
+  fi
+  printf '%s\n' "$board" > "$BOOT/screeno.board"
+  cat > "$SYS/usr/share/screeno/build.env" <<EOF
+GIT=$sha
+BASE=$BASE_NAME
+SERVER=$SCREENO_SERVER
+BOARD=$board
+EOF
+  printf '%s\n' "$board" > "$SYS/usr/share/screeno/board"
+}
+
+pack_board() {
+  local board=$1
+  echo "Packe das Update für $board und prüfe das Image"
+  dd if="$IMG" of="$WORK/system-a.img" bs=512 skip="$SYSTEM_A_START" count="$SYSTEM_SECTORS" status=none
+  zstd -T0 -16 -f "$WORK/system-a.img" -o "$OUT/screeno-$sha-$board-update.img.zst"
+  rm -f "$WORK/system-a.img"
+  openssl dgst -sha256 -sign "$KEY" -out "$OUT/screeno-$sha-$board-update.img.zst.sig" \
+    "$OUT/screeno-$sha-$board-update.img.zst"
+  bash "$ROOT/image/check.sh" "$IMG" "$OUT/screeno-$sha-$board-update.img.zst" \
+    "$OUT/screeno-$sha-$board-update.img.zst.sig"
+  xz -T0 -6 -c "$IMG" > "$OUT/screeno-$sha-$board.img.xz"
+  openssl dgst -sha256 -sign "$KEY" -out "$OUT/screeno-$sha-$board.img.xz.sig" \
+    "$OUT/screeno-$sha-$board.img.xz"
+  openssl dgst -sha256 -verify "$OUT/screeno-$sha.pub" \
+    -signature "$OUT/screeno-$sha-$board.img.xz.sig" \
+    "$OUT/screeno-$sha-$board.img.xz"
+}
+
+mount_card() {
+  card_loop=$(attach "$IMG")
+  mount_at "${card_loop}p1" "$BOOT"
+  mount_at "${card_loop}p2" "$SYS"
+}
+
+if [ "$#" -eq 0 ]; then
+  set -- pi4 pi5
+fi
+for board in "$@"; do
+  board_ok "$board" || exit 1
+done
+
 require_server
 rm -rf "$WORK" "$OUT"
 mkdir -p "$WORK" "$OUT" "$CACHE"
@@ -430,25 +499,21 @@ rm -f "$WORK/base.img"
 sha=$(git -C "$ROOT" rev-parse --short=12 HEAD)
 customize "$sha"
 prepare_boot
+stash_dtbs
 
 sync
 umount_all
 detach_all
-
-echo "Packe das Update und prüfe das Image"
-dd if="$IMG" of="$WORK/system-a.img" bs=512 skip="$SYSTEM_A_START" count="$SYSTEM_SECTORS" status=none
-zstd -T0 -16 -f "$WORK/system-a.img" -o "$OUT/screeno-$sha-update.img.zst"
-rm -f "$WORK/system-a.img"
-openssl dgst -sha256 -sign "$KEY" -out "$OUT/screeno-$sha-update.img.zst.sig" \
-  "$OUT/screeno-$sha-update.img.zst"
-bash "$ROOT/image/check.sh" "$IMG" "$OUT/screeno-$sha-update.img.zst" \
-  "$OUT/screeno-$sha-update.img.zst.sig"
-
-xz -T0 -6 -c "$IMG" > "$OUT/screeno-$sha.img.xz"
-openssl dgst -sha256 -sign "$KEY" -out "$OUT/screeno-$sha.img.xz.sig" "$OUT/screeno-$sha.img.xz"
 openssl pkey -in "$KEY" -pubout -out "$OUT/screeno-$sha.pub"
-openssl dgst -sha256 -verify "$OUT/screeno-$sha.pub" -signature "$OUT/screeno-$sha.img.xz.sig" \
-  "$OUT/screeno-$sha.img.xz"
+
+for board in "$@"; do
+  mount_card
+  apply_board "$board"
+  sync
+  umount_all
+  detach_all
+  pack_board "$board"
+done
 rm -f "$IMG"
 echo "Fertig: $OUT"
 ls -lh "$OUT"

@@ -1,4 +1,4 @@
-# Alpine 3.23.8 für den Pi 5. openssl, libssl und libcrypto liegen in diesem
+# Alpine 3.23.8 für den Pi 4 und den Pi 5. openssl, libssl und libcrypto liegen in diesem
 # Tarball. xz liegt dort nicht und kommt als Paket dazu.
 ALPINE_URL=https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/aarch64/alpine-rpi-3.23.8-aarch64.tar.gz
 ALPINE_NAME=alpine-rpi-3.23.8-aarch64.tar.gz

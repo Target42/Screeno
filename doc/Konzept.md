@@ -4,7 +4,7 @@
 
 ### Idee
 
-Screeno ist ein Werbeportal. Werbung und lokale Informationen laufen auf Displays, die an einem Raspberry Pi hängen. Jeder Kunde hat einen Account auf dem zentralen Server. Von dort kommen Pläne, Medien und die Zuordnung der Geräte.
+Screeno ist ein Werbeportal. Werbung und lokale Informationen laufen auf Displays, die an einem Raspberry Pi 4 oder einem Raspberry Pi 5 hängen. Jeder Kunde hat einen Account auf dem zentralen Server. Von dort kommen Pläne, Medien und die Zuordnung der Geräte.
 
 Ein Teil der Spots gehört dem Kunden. Einen von der Plattform festgelegten Anteil der gezählten Spots füllt das Netz mit fremden oder informativen Inhalten.
 
