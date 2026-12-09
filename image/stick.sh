@@ -257,6 +257,7 @@ assemble_stick() {
   install -D -m 0755 "$ROOT/image/stick/screeno.start" "$OVERLAY/etc/local.d/screeno.start"
   install -D -m 0644 "$ROOT/image/stick/inittab" "$OVERLAY/etc/inittab"
   mkdir -p "$OVERLAY/etc/runlevels/default"
+  : > "$OVERLAY/etc/.default_boot_services"
   ln -s /etc/init.d/local "$OVERLAY/etc/runlevels/default/local"
   tar --owner=0 --group=0 -C "$OVERLAY" -czf "$TREE/localhost.apkovl.tar.gz" etc usr
 
@@ -269,8 +270,11 @@ assemble_stick() {
   cp "$sig" "$TREE/screeno.img.xz.sig"
   cp "$pub" "$TREE/screeno.pub"
   printf '%s\n' "$want" > "$TREE/screeno.img.size"
-  # Die Pakete stecken im Alpine. Auf dem Stick liegen nur die Startdateien.
-  rm -rf "$TREE/apks"
+  # Alpine baut das System beim Start aus diesen Paketen. Ohne sie fehlt /sbin/init.
+  if [ ! -f "$TREE/apks/aarch64/.boot_repository" ]; then
+    echo "Alpine ohne Paketquelle." >&2
+    exit 1
+  fi
   rewrite_cmdline "$TREE/cmdline.txt"
 
   echo "Prüfe die Stick-Dateien"

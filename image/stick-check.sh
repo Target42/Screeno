@@ -36,6 +36,12 @@ board_ok "$board" || fail "Modell $board"
 want=$(board_dtb "$board")
 prefix=$(board_dtb_prefix "$board")
 [ -f "$DIR/$want" ] || fail "Gerätbaum $want fehlt"
+base_apk=
+for f in "$DIR"/apks/aarch64/alpine-base-*.apk; do
+  [ -f "$f" ] || continue
+  base_apk=$f
+done
+[ -n "$base_apk" ] || fail "alpine-base fehlt"
 if [ -n "$(find "$DIR" -maxdepth 1 -name '*.dtb' ! -name "${prefix}*.dtb" -print -quit)" ]; then
   fail "Gerätbaum eines anderen Modells liegt auf dem Stick"
 fi
@@ -62,6 +68,7 @@ case " $cmdline " in
   *" quiet "*) fail "cmdline ist still" ;;
 esac
 for f in boot/vmlinuz-rpi boot/initramfs-rpi boot/modloop-rpi \
+  apks/aarch64/.boot_repository \
   screeno.img.xz screeno.img.xz.sig screeno.pub screeno.img.size screeno.board \
   screeno/write.sh screeno/decide.sh localhost.apkovl.tar.gz usercfg.txt Liesmich.txt; do
   [ -f "$DIR/$f" ] || fail "$f fehlt"
@@ -86,6 +93,7 @@ members=$(tar -tzf "$DIR/localhost.apkovl.tar.gz" | sed 's|^\./||')
 need() {
   grep -Fxq "$1" <<< "$members" || fail "$2"
 }
+need "etc/.default_boot_services" "Startdienste fehlen"
 need "etc/local.d/screeno.start" "Startdienst fehlt"
 need "etc/runlevels/default/local" "local ist nicht eingeschaltet"
 need "usr/bin/openssl" "openssl fehlt im Alpine"
