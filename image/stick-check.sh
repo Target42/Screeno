@@ -68,7 +68,7 @@ case " $cmdline " in
   *" quiet "*) fail "cmdline ist still" ;;
 esac
 for f in boot/vmlinuz-rpi boot/initramfs-rpi boot/modloop-rpi \
-  apks/aarch64/.boot_repository \
+  apks/.boot_repository \
   screeno.img.xz screeno.img.xz.sig screeno.pub screeno.img.size screeno.board \
   screeno/write.sh screeno/decide.sh localhost.apkovl.tar.gz usercfg.txt Liesmich.txt; do
   [ -f "$DIR/$f" ] || fail "$f fehlt"

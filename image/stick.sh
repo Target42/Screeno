@@ -271,7 +271,7 @@ assemble_stick() {
   cp "$pub" "$TREE/screeno.pub"
   printf '%s\n' "$want" > "$TREE/screeno.img.size"
   # Alpine baut das System beim Start aus diesen Paketen. Ohne sie fehlt /sbin/init.
-  if [ ! -f "$TREE/apks/aarch64/.boot_repository" ]; then
+  if [ ! -f "$TREE/apks/.boot_repository" ]; then
     echo "Alpine ohne Paketquelle." >&2
     exit 1
   fi
