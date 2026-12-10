@@ -66,6 +66,8 @@ for tok in modules=loop,squashfs,sd-mod,usb-storage console=tty1 \
 done
 case " $cmdline " in
   *" quiet "*) fail "cmdline ist still" ;;
+  *" init=/sbin/screeno-init "*) ;;
+  *) fail "cmdline startet nicht screeno-init" ;;
 esac
 for f in boot/vmlinuz-rpi boot/initramfs-rpi boot/modloop-rpi \
   apks/.boot_repository \
@@ -93,6 +95,7 @@ members=$(tar -tzf "$DIR/localhost.apkovl.tar.gz" | sed 's|^\./||')
 need() {
   grep -Fxq "$1" <<< "$members" || fail "$2"
 }
+need "sbin/screeno-init" "screeno-init fehlt"
 need "etc/.default_boot_services" "Startdienste fehlen"
 need "etc/local.d/screeno.start" "Startdienst fehlt"
 need "etc/runlevels/default/local" "local ist nicht eingeschaltet"
@@ -101,6 +104,13 @@ need "usr/bin/xz" "xz fehlt im Alpine"
 need "usr/lib/libcrypto.so.3" "libcrypto fehlt"
 need "usr/lib/libssl.so.3" "libssl fehlt"
 grep -Fq 'usr/lib/liblzma.so.5' <<< "$members" || fail "liblzma fehlt"
+init_line=$(tar -tvzf "$DIR/localhost.apkovl.tar.gz" sbin/screeno-init)
+case "$init_line" in
+  -rwx*) ;;
+  *) fail "screeno-init ist nicht ausführbar" ;;
+esac
+init_body=$(tar -xOf "$DIR/localhost.apkovl.tar.gz" sbin/screeno-init)
+grep -q 'exec /bin/busybox init' <<< "$init_body" || fail "screeno-init startet BusyBox nicht"
 inittab=$(tar -xOf "$DIR/localhost.apkovl.tar.gz" etc/inittab)
 grep -q 'openrc default' <<< "$inittab" || fail "OpenRC startet nicht"
 if grep -q getty <<< "$inittab"; then

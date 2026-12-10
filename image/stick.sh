@@ -75,6 +75,7 @@ rewrite_cmdline() {
   line=$(printf '%s' "$line" | sed -E 's/(^| )quiet( |$)/ /g')
   for tok in modules=loop,squashfs,sd-mod,usb-storage console=tty1 \
     vt.global_cursor_default=0 logo.nologo \
+    init=/sbin/screeno-init \
     video=HDMI-A-1:1920x1080@60D video=HDMI-A-2:1920x1080@60D; do
     case " $line " in
       *" $tok "*) ;;
@@ -256,10 +257,13 @@ assemble_stick() {
     "$CACHE/$XZ_NAME" "$CACHE/$XZ_LIBS_NAME"
   install -D -m 0755 "$ROOT/image/stick/screeno.start" "$OVERLAY/etc/local.d/screeno.start"
   install -D -m 0644 "$ROOT/image/stick/inittab" "$OVERLAY/etc/inittab"
+  # BusyBox legt /sbin/init nur als Symlink an. Die Initramfs prüft die Datei
+  # von außen, und dieser Symlink ist dort nicht ausführbar.
+  install -D -m 0755 "$ROOT/image/stick/screeno-init" "$OVERLAY/sbin/screeno-init"
   mkdir -p "$OVERLAY/etc/runlevels/default"
   : > "$OVERLAY/etc/.default_boot_services"
   ln -s /etc/init.d/local "$OVERLAY/etc/runlevels/default/local"
-  tar --owner=0 --group=0 -C "$OVERLAY" -czf "$TREE/localhost.apkovl.tar.gz" etc usr
+  tar --owner=0 --group=0 -C "$OVERLAY" -czf "$TREE/localhost.apkovl.tar.gz" etc sbin usr
 
   install -D -m 0755 "$ROOT/image/stick/write.sh" "$TREE/screeno/write.sh"
   install -D -m 0755 "$ROOT/image/stick/decide.sh" "$TREE/screeno/decide.sh"
