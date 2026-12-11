@@ -86,13 +86,31 @@ fail() {
 
 A=$MNT/a
 cmdline=$(tr -d '\n' < "$MNT/boot/cmdline.txt")
-for tok in "root=PARTUUID=${DISK_ID}-02" ro quiet vt.global_cursor_default=0 logo.nologo \
-  video=HDMI-A-1:1920x1080@60D video=HDMI-A-2:1920x1080@60D; do
+toks=(
+  "root=PARTUUID=${DISK_ID}-02"
+  ro
+  vt.global_cursor_default=0
+  logo.nologo
+  video=HDMI-A-1:1920x1080@60D
+  video=HDMI-A-2:1920x1080@60D
+)
+if [ -f "$A/etc/screeno/debug" ]; then
+  toks+=(console=tty1)
+else
+  toks+=(quiet console=tty3)
+fi
+for tok in "${toks[@]}"; do
   case " $cmdline " in
     *" $tok "*) ;;
     *) fail "cmdline ohne $tok" ;;
   esac
 done
+if [ -f "$A/etc/screeno/debug" ]; then
+  case " $cmdline " in
+    *" quiet "*) fail "Debug-Image unterdrückt die Startmeldungen" ;;
+    *" console=tty3 "*) fail "Debug-Konsole liegt nicht auf HDMI" ;;
+  esac
+fi
 case "$cmdline" in
   *init=*) fail "cmdline startet noch init_resize" ;;
 esac
@@ -143,7 +161,29 @@ readlink "$A/etc/localtime" | grep -q 'Europe/Berlin' || fail "Zeitzone ist nich
 [ -L "$A/etc/systemd/system/multi-user.target.wants/screeno-agent.service" ] || fail "Agent ist nicht eingeschaltet"
 [ -L "$A/etc/systemd/system/multi-user.target.wants/screeno-player.service" ] || fail "Player ist nicht eingeschaltet"
 [ -L "$A/etc/systemd/system/multi-user.target.wants/screeno-data.service" ] || fail "Datendienst ist nicht eingeschaltet"
-[ "$(readlink "$A/etc/systemd/system/ssh.service")" = /dev/null ] || fail "SSH ist nicht maskiert"
+if [ -f "$A/etc/screeno/debug" ]; then
+  [ -L "$A/etc/systemd/system/multi-user.target.wants/ssh.service" ] \
+    || fail "SSH ist nicht eingeschaltet"
+  [ "$(readlink "$A/etc/systemd/system/multi-user.target.wants/ssh.service")" != /dev/null ] \
+    || fail "SSH ist nicht eingeschaltet"
+  if [ -L "$A/etc/systemd/system/ssh.service" ]; then
+    [ "$(readlink "$A/etc/systemd/system/ssh.service")" != /dev/null ] || fail "SSH ist maskiert"
+  fi
+  [ "$(readlink "$A/etc/systemd/system/ssh.socket")" = /dev/null ] || fail "SSH-Socket ist nicht maskiert"
+  [ -s "$A/etc/ssh/ssh_host_ed25519_key" ] || fail "SSH-Hostschlüssel fehlt"
+  [ -s "$A/root/.ssh/authorized_keys" ] || fail "SSH-Anmeldeschlüssel fehlt"
+  grep -q '^PermitRootLogin prohibit-password$' "$A/etc/ssh/sshd_config.d/screeno-debug.conf" \
+    || fail "SSH erlaubt kein Schlüssel-Login"
+  grep -q '^PasswordAuthentication no$' "$A/etc/ssh/sshd_config.d/screeno-debug.conf" \
+    || fail "SSH erlaubt ein Passwort"
+else
+  [ "$(readlink "$A/etc/systemd/system/ssh.service")" = /dev/null ] || fail "SSH ist nicht maskiert"
+  [ "$(readlink "$A/etc/systemd/system/ssh.socket")" = /dev/null ] || fail "SSH-Socket ist nicht maskiert"
+  [ ! -s "$A/root/.ssh/authorized_keys" ] || fail "SSH-Anmeldeschlüssel liegt im Image"
+  if find "$A/etc/ssh" -name 'ssh_host_*_key' -print -quit 2>/dev/null | grep -q .; then
+    fail "SSH-Hostschlüssel liegen im Image"
+  fi
+fi
 [ "$(readlink "$A/etc/systemd/system/getty@tty1.service")" = /dev/null ] || fail "Anmeldung am Bildschirm ist nicht maskiert"
 sync=$(find "$A/etc/systemd" "$A/usr/lib/systemd" \
   -path '*.wants/systemd-timesyncd.service' -print -quit 2>/dev/null || true)

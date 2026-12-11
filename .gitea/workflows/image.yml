@@ -8,6 +8,16 @@ on:
         required: false
         default: ""
         type: string
+      debug:
+        description: SSH und Startmeldungen auf HDMI für die Fehlersuche
+        required: false
+        default: false
+        type: boolean
+      ssh_key:
+        description: Öffentlicher SSH-Schlüssel, eine Zeile, nur zusammen mit Debug
+        required: false
+        default: ""
+        type: string
   push:
     tags:
       - "v*"
@@ -24,19 +34,25 @@ jobs:
         env:
           SCREENO_SERVER: ${{ github.event.inputs.server || vars.SCREENO_SERVER }}
           SCREENO_SIGNING_KEY: ${{ secrets.SCREENO_SIGNING_KEY }}
+          SCREENO_DEBUG_INPUT: ${{ github.event.inputs.debug }}
+          SCREENO_DEBUG_SSH_KEY: ${{ github.event.inputs.ssh_key }}
         run: |
           set -euo pipefail
           umask 077
+          case "${SCREENO_DEBUG_INPUT:-}" in
+            true|True|TRUE|1|yes) export SCREENO_DEBUG=1 ;;
+          esac
           tmp="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
           key="${tmp}/signing.pem"
           if [ -n "${SCREENO_SIGNING_KEY:-}" ]; then
             printf '%s\n' "${SCREENO_SIGNING_KEY}" > "${key}"
-            sudo --preserve-env=SCREENO_SERVER \
+            sudo --preserve-env=SCREENO_SERVER,SCREENO_DEBUG,SCREENO_DEBUG_SSH_KEY \
               SCREENO_SIGNING_KEY_FILE="${key}" \
               bash image/build.sh
             rm -f "${key}"
           else
-            sudo --preserve-env=SCREENO_SERVER bash image/build.sh
+            sudo --preserve-env=SCREENO_SERVER,SCREENO_DEBUG,SCREENO_DEBUG_SSH_KEY \
+              bash image/build.sh
           fi
           bash image/stick.sh
 

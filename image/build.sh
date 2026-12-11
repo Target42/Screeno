@@ -9,6 +9,9 @@
 # SCREENO_SERVER ist die Adresse, die der Pi aufruft.
 # Der private Schlüssel kommt aus SCREENO_SIGNING_KEY, aus
 # SCREENO_SIGNING_KEY_FILE oder aus /etc/screeno/signing.pem.
+# SCREENO_DEBUG=1 schaltet SSH ein und legt die Startmeldungen auf HDMI.
+# Der öffentliche Schlüssel steht in SCREENO_DEBUG_SSH_KEY oder in der
+# Datei SCREENO_DEBUG_SSH_KEY_FILE. Ohne SCREENO_DEBUG bleibt SSH aus.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -21,7 +24,7 @@ source "$ROOT/image/base.lock"
 source "$ROOT/image/board.sh"
 
 if [ "$(id -u)" -ne 0 ]; then
-  exec sudo --preserve-env=SCREENO_SERVER,SCREENO_SIGNING_KEY,SCREENO_SIGNING_KEY_FILE,SCREENO_CACHE \
+  exec sudo --preserve-env=SCREENO_SERVER,SCREENO_SIGNING_KEY,SCREENO_SIGNING_KEY_FILE,SCREENO_CACHE,SCREENO_DEBUG,SCREENO_DEBUG_SSH_KEY,SCREENO_DEBUG_SSH_KEY_FILE \
     bash "$0" "$@"
 fi
 
@@ -119,6 +122,40 @@ need_space() {
   fi
 }
 
+debug_on() {
+  case "${SCREENO_DEBUG:-}" in
+    1|true|yes) return 0 ;;
+  esac
+  return 1
+}
+
+require_debug_key() {
+  DEBUG_PUB=
+  debug_on || return 0
+  local src line
+  if [ -n "${SCREENO_DEBUG_SSH_KEY_FILE:-}" ]; then
+    if [ ! -s "$SCREENO_DEBUG_SSH_KEY_FILE" ]; then
+      echo "SSH-Schlüssel fehlt: $SCREENO_DEBUG_SSH_KEY_FILE" >&2
+      exit 1
+    fi
+    src=$(tr -d '\r' < "$SCREENO_DEBUG_SSH_KEY_FILE")
+  elif [ -n "${SCREENO_DEBUG_SSH_KEY:-}" ]; then
+    src=$(printf '%s' "$SCREENO_DEBUG_SSH_KEY" | tr -d '\r')
+  else
+    echo "SCREENO_DEBUG braucht SCREENO_DEBUG_SSH_KEY oder SCREENO_DEBUG_SSH_KEY_FILE." >&2
+    exit 1
+  fi
+  line=$(printf '%s\n' "$src" | awk 'NF && $1 !~ /^#/ {print; exit}')
+  case "$line" in
+    ssh-ed25519\ *|ssh-rsa\ *|ecdsa-sha2-*\ *|sk-ssh-ed25519@*\ *|sk-ecdsa-sha2-*@*\ *) ;;
+    *)
+      echo "SCREENO_DEBUG_SSH_KEY ist kein öffentlicher SSH-Schlüssel." >&2
+      exit 1
+      ;;
+  esac
+  DEBUG_PUB=$line
+}
+
 require_server() {
   case "${SCREENO_SERVER:-}" in
     http://*|https://*) ;;
@@ -172,6 +209,7 @@ install_host_tools() {
     gcc-aarch64-linux-gnu \
     libc6-dev-arm64-cross \
     openssl fdisk file gawk python3 \
+    openssh-client \
     build-essential pkg-config
   if ! command -v rustup >/dev/null 2>&1; then
     curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs \
@@ -217,11 +255,29 @@ fetch_base() {
 rewrite_cmdline() {
   local file=$1 line
   line=$(tr -d '\n' < "$file")
-  line=${line//console=tty1/console=tty3}
+  if debug_on; then
+    line=${line//console=tty3/console=tty1}
+    local word kept=
+    for word in $line; do
+      case "$word" in
+        quiet|splash) ;;
+        *) kept="$kept $word" ;;
+      esac
+    done
+    line=${kept# }
+  else
+    line=${line//console=tty1/console=tty3}
+  fi
   line=$(printf '%s' "$line" | sed -E 's/init=[^ ]+//g; s/root=[^ ]+/root=PARTUUID='"$DISK_ID"'-02/')
   local tok
-  for tok in ro quiet vt.global_cursor_default=0 logo.nologo \
-    video=HDMI-A-1:1920x1080@60D video=HDMI-A-2:1920x1080@60D; do
+  local -a toks=(ro vt.global_cursor_default=0 logo.nologo \
+    video=HDMI-A-1:1920x1080@60D video=HDMI-A-2:1920x1080@60D)
+  if debug_on; then
+    toks+=(console=tty1)
+  else
+    toks+=(quiet console=tty3)
+  fi
+  for tok in "${toks[@]}"; do
     case " $line " in
       *" $tok "*) ;;
       *) line="$line $tok" ;;
@@ -245,6 +301,57 @@ enable_unit() {
   mkdir -p "$SYS/etc/systemd/system/multi-user.target.wants"
   ln -sfn "/usr/lib/systemd/system/$name" \
     "$SYS/etc/systemd/system/multi-user.target.wants/$name"
+}
+
+enable_debug_ssh() {
+  local unit
+  if [ -z "${DEBUG_PUB:-}" ]; then
+    echo "Debug-Schlüssel fehlt." >&2
+    exit 1
+  fi
+  if [ -f "$SYS/usr/lib/systemd/system/ssh.service" ]; then
+    unit=/usr/lib/systemd/system/ssh.service
+  elif [ -f "$SYS/lib/systemd/system/ssh.service" ]; then
+    unit=/lib/systemd/system/ssh.service
+  else
+    echo "OpenSSH fehlt im Basis-Image." >&2
+    exit 1
+  fi
+  if ! grep -q '^sshd:' "$SYS/etc/passwd"; then
+    echo "Benutzer sshd fehlt im Basis-Image." >&2
+    exit 1
+  fi
+  if ! grep -q 'sshd_config\.d/\*\.conf' "$SYS/etc/ssh/sshd_config"; then
+    echo "sshd_config bindet sshd_config.d nicht ein." >&2
+    exit 1
+  fi
+  rm -f "$SYS/etc/systemd/system/ssh.service"
+  mkdir -p "$SYS/etc/systemd/system/multi-user.target.wants"
+  ln -sfn "$unit" "$SYS/etc/systemd/system/multi-user.target.wants/ssh.service"
+  sed -i -E \
+    's/^[[:space:]]*(PermitRootLogin|PasswordAuthentication|KbdInteractiveAuthentication|ChallengeResponseAuthentication|PubkeyAuthentication)[[:space:]]/# &/' \
+    "$SYS/etc/ssh/sshd_config"
+  install -d -m 0755 "$SYS/etc/ssh/sshd_config.d"
+  cat > "$SYS/etc/ssh/sshd_config.d/screeno-debug.conf" <<'EOF'
+PermitRootLogin prohibit-password
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PubkeyAuthentication yes
+EOF
+  chmod 644 "$SYS/etc/ssh/sshd_config.d/screeno-debug.conf"
+  rm -f "$SYS"/etc/ssh/ssh_host_*
+  ssh-keygen -q -t ed25519 -N "" -f "$SYS/etc/ssh/ssh_host_ed25519_key"
+  ssh-keygen -q -t ecdsa -b 256 -N "" -f "$SYS/etc/ssh/ssh_host_ecdsa_key"
+  ssh-keygen -q -t rsa -b 3072 -N "" -f "$SYS/etc/ssh/ssh_host_rsa_key"
+  chmod 600 "$SYS"/etc/ssh/ssh_host_*_key
+  install -d -m 0700 "$SYS/root/.ssh"
+  printf '%s\n' "$DEBUG_PUB" > "$SYS/root/.ssh/authorized_keys"
+  chmod 600 "$SYS/root/.ssh/authorized_keys"
+  chown -R root:root "$SYS/root/.ssh"
+  printf '%s\n' "SSH und HDMI-Konsole sind für die Fehlersuche an." \
+    > "$SYS/etc/screeno/debug"
+  chmod 644 "$SYS/etc/screeno/debug"
+  echo "Debug: SSH mit Schlüssel, Startmeldungen auf HDMI"
 }
 
 customize() {
@@ -368,6 +475,9 @@ EOF
     chroot "$SYS" userdel -r "$user" || chroot "$SYS" userdel "$user"
   done
   rm -f "$SYS/usr/bin/qemu-aarch64-static" "$SYS/usr/sbin/policy-rc.d"
+  if debug_on; then
+    enable_debug_ssh
+  fi
 }
 
 prepare_boot() {
@@ -410,6 +520,9 @@ BASE=$BASE_NAME
 SERVER=$SCREENO_SERVER
 BOARD=$board
 EOF
+  if [ -f "$SYS/etc/screeno/debug" ]; then
+    printf 'DEBUG=1\n' >> "$SYS/usr/share/screeno/build.env"
+  fi
   printf '%s\n' "$board" > "$SYS/usr/share/screeno/board"
 }
 
@@ -445,6 +558,10 @@ for board in "$@"; do
 done
 
 require_server
+require_debug_key
+if debug_on; then
+  echo "Debug-Build: SSH und Startmeldungen auf HDMI"
+fi
 rm -rf "$WORK" "$OUT"
 mkdir -p "$WORK" "$OUT" "$CACHE"
 load_key
