@@ -1,0 +1,60 @@
+# Screeno
+
+Screeno spielt Werbung und lokale Informationen auf Displays, die an einem Raspberry Pi 4 oder einem Raspberry Pi 5 hängen. Jeder Kunde hat einen Account auf dem zentralen Server. Von dort kommen Pläne, Medien und die Zuordnung der Geräte.
+
+Dieser Stand läuft auf dem Raspberry Pi 4. Das Image kennt auch den Pi 5.
+
+## Teile
+
+- **Server** in `server/`. Accounts, Medien, Pläne, Kopplung und die Oberfläche. Die Daten liegen in SQLite.
+- **Agent** in `pi/agent`. Paarung, Plan, Medien, Läufe und die WLAN-Einrichtung.
+- **Player** in `pi/player`. Spielt die lokale Schleife stumm. Auf dem Pi schreibt er auf den HDMI-Ausgang, am Entwicklungsrechner öffnet er ein Fenster.
+- **Image** in `image/`. Kartenabbild, Update-Paket und die Dateien für den USB-Stick.
+
+Das Konzept steht in [doc/Konzept.md](doc/Konzept.md). Dazu gehören [Inhalte](doc/Inhalte.md), [Gerät](doc/Geraet.md), [Auswertung](doc/Auswertung.md) und [Quellen](doc/Quellen.md).
+
+## Server starten
+
+Der Server braucht Go 1.26. Im Verzeichnis `server`:
+
+```
+go run ./cmd/screeno
+```
+
+Er hört auf `:8090`. Datenbank und Bilder liegen unter `server/data`. Unter Windows macht `scripts/start-server.bat` dasselbe.
+
+`SCREEN_ADMIN_EMAIL` und `SCREEN_ADMIN_PASSWORD` legen beim Start einen Administrator an, wenn noch keiner da ist. `SCREEN_ADMIN_NAME` setzt den Anzeigenamen, voreingestellt auf Plattform. `SCREEN_ADDR` ändert die Adresse, `SCREEN_DATA` das Datenverzeichnis und `SCREEN_DB` den Pfad der Datenbank.
+
+Tests laufen in `server/` mit `go test ./...`.
+
+## Agent und Player
+
+Die Programme auf dem Pi sind Rust. Im Verzeichnis `pi`:
+
+```
+cargo run -p screeno-agent
+cargo run -p screeno-player
+```
+
+Der Agent spricht `SCREENO_SERVER` an, voreingestellt `http://127.0.0.1:8090`. Agent und Player lesen und schreiben `SCREENO_DATA`, voreingestellt `data`. Aus `pi/` heraus ist das `pi/data`. Unter Windows starten `scripts/start-agent.bat` und `scripts/start-player.bat` beide gegen den lokalen Server. Das Player-Skript setzt `SCREENO_PRESENT=window`.
+
+`SCREENO_PRESENT` wählt die Ausgabe: `auto`, `window`, `fullscreen` oder `fb`. `auto` nimmt auf Linux den Framebuffer `/dev/fb0` und öffnet sonst ein Fenster.
+
+Tests laufen in `pi/` mit `cargo test`.
+
+## Image
+
+Das Kartenabbild entsteht auf Linux, mit Root, Loop-Geräten und dem Kreuzcompiler für aarch64.
+
+```
+bash image/build.sh pi4
+bash image/stick.sh pi4
+```
+
+Ohne Argument bauen beide Skripte Pi 4 und Pi 5. `SCREENO_SERVER` ist die Adresse, die der Pi aufruft. Der private Schlüssel der Signatur kommt aus `SCREENO_SIGNING_KEY`, aus `SCREENO_SIGNING_KEY_FILE` oder aus `/etc/screeno/signing.pem`. Die Ergebnisse liegen unter `image/out/`.
+
+## Lizenz
+
+Copyright 2026 Stephan Winter.
+
+Screeno steht unter der Apache License, Version 2.0. Der Wortlaut liegt in [LICENSE](LICENSE).
