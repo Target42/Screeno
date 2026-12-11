@@ -1,11 +1,12 @@
 #!/bin/sh
 # Entscheidet, ob der Stick die SD-Karte beschreibt.
-# Eine Karte, die noch startet, bleibt. Eine Karte mit Screeno-Identität bleibt.
+# Eine andere Version auf der Systempartition wird geschrieben.
+# Dieselbe Version bleibt. Eine startende Karte ohne Version bleibt.
 # Eine Screeno-Datenpartition, die sich nicht lesen lässt, bleibt ebenfalls.
 
 screeno_decide() {
-  if [ "$#" -ne 6 ]; then
-    echo "decide: sechs Werte" >&2
+  if [ "$#" -ne 8 ]; then
+    echo "decide: acht Werte" >&2
     return 2
   fi
   card=$1
@@ -14,7 +15,9 @@ screeno_decide() {
   layout=$4
   data_ok=$5
   fits=$6
-  for v in "$card" "$boot" "$identity" "$layout" "$data_ok" "$fits"; do
+  found=$7
+  same=$8
+  for v in "$card" "$boot" "$identity" "$layout" "$data_ok" "$fits" "$found" "$same"; do
     case "$v" in
       0|1) ;;
       *) echo "decide: nur 0 oder 1" >&2; return 2 ;;
@@ -22,6 +25,18 @@ screeno_decide() {
   done
   if [ "$card" -eq 0 ]; then
     echo nocard
+    return 0
+  fi
+  if [ "$found" -eq 1 ] && [ "$same" -eq 0 ]; then
+    if [ "$layout" -eq 1 ] && [ "$data_ok" -eq 0 ]; then
+      echo unreadable
+      return 0
+    fi
+    if [ "$fits" -eq 0 ]; then
+      echo small
+      return 0
+    fi
+    echo write
     return 0
   fi
   if [ "$boot" -eq 1 ]; then
@@ -57,25 +72,32 @@ if [ "${0##*/}" = "decide.sh" ]; then
   if [ "${1:-}" = "--test" ]; then
     fail=0
     expect() {
-      got=$(screeno_decide "$2" "$3" "$4" "$5" "$6" "$7") || fail=1
+      got=$(screeno_decide "$2" "$3" "$4" "$5" "$6" "$7" "$8" "$9") || fail=1
       if [ "$got" != "$1" ]; then
-        echo "decide $2 $3 $4 $5 $6 $7 ergab $got, erwartet $1" >&2
+        echo "decide $2 $3 $4 $5 $6 $7 $8 $9 ergab $got, erwartet $1" >&2
         fail=1
       fi
     }
-    expect nocard 0 1 1 1 0 0
-    expect boot 1 1 1 1 0 0
-    expect setup 1 0 1 1 0 0
-    expect unreadable 1 0 0 1 0 1
-    expect small 1 0 0 0 1 0
-    expect small 1 0 0 1 1 0
-    expect write 1 0 0 0 1 1
-    expect write 1 0 0 1 1 1
+    expect nocard 0 1 1 1 0 0 0 0
+    expect boot 1 1 1 1 0 0 0 0
+    expect setup 1 0 1 1 0 0 0 0
+    expect unreadable 1 0 0 1 0 1 0 0
+    expect small 1 0 0 0 1 0 0 0
+    expect small 1 0 0 1 1 0 0 0
+    expect write 1 0 0 0 1 1 0 0
+    expect write 1 0 0 1 1 1 0 0
+    expect write 1 1 1 1 1 1 1 0
+    expect write 1 0 1 1 1 1 1 0
+    expect boot 1 1 0 0 1 1 1 1
+    expect setup 1 0 1 1 1 1 1 1
+    expect boot 1 1 0 0 1 1 0 1
+    expect unreadable 1 1 1 1 0 1 1 0
+    expect small 1 0 0 0 1 0 1 0
     if screeno_decide 1 0 0 0 1 >/dev/null 2>&1; then
       echo "decide hat zu wenige Werte akzeptiert" >&2
       fail=1
     fi
-    if screeno_decide 2 0 0 0 1 1 >/dev/null 2>&1; then
+    if screeno_decide 2 0 0 0 1 1 0 0 >/dev/null 2>&1; then
       echo "decide hat einen ungültigen Wert akzeptiert" >&2
       fail=1
     fi
@@ -98,8 +120,8 @@ if [ "${0##*/}" = "decide.sh" ]; then
     echo "ok entscheiden"
     exit 0
   fi
-  if [ "$#" -ne 6 ]; then
-    echo "Aufruf: decide.sh CARD BOOT IDENTITY LAYOUT DATA_OK FITS" >&2
+  if [ "$#" -ne 8 ]; then
+    echo "Aufruf: decide.sh CARD BOOT IDENTITY LAYOUT DATA_OK FITS FOUND SAME" >&2
     exit 2
   fi
   screeno_decide "$@"

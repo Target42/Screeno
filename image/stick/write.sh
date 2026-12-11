@@ -1,7 +1,7 @@
 #!/bin/sh
 # Läuft im Alpine auf dem Pi. Prüft die Signatur und schreibt die Kartendatei
-# auf die SD-Karte, wenn die Karte nicht mehr startet und Screeno dort nicht
-# eingerichtet ist.
+# auf die SD-Karte, wenn die Version auf der Systempartition abweicht oder die
+# Karte nicht mehr startet und Screeno dort nicht eingerichtet ist.
 set -eu
 
 root=${1:?}
@@ -57,6 +57,14 @@ stop() {
 }
 trap 'if [ "$ok" -ne 1 ]; then if [ "$started" -eq 1 ]; then say "Das Schreiben ist fehlgeschlagen. Die Karte ist unvollständig."; else say "Abbruch. Es wurde nichts geschrieben."; fi; fi; hold' EXIT
 
+is_version() {
+  [ "${#1}" -eq 12 ] || return 1
+  case "$1" in
+    *[!0-9a-f]*) return 1 ;;
+  esac
+  return 0
+}
+
 if ! (set -o pipefail) 2>/dev/null; then
   stop "Abbruch: die Shell meldet einen Fehler in der Pipeline nicht."
 fi
@@ -70,11 +78,15 @@ if ! command -v openssl >/dev/null 2>&1 || ! command -v xz >/dev/null 2>&1; then
   stop "Auf dem Stick fehlen openssl oder xz."
 fi
 
-for name in screeno.img.xz screeno.img.xz.sig screeno.pub screeno.img.size; do
+for name in screeno.img.xz screeno.img.xz.sig screeno.pub screeno.img.size screeno.version; do
   if [ ! -f "$root/$name" ]; then
     stop "Die Datei $name fehlt auf dem Stick."
   fi
 done
+stick_ver=$(tr -d '[:space:]' < "$root/screeno.version")
+if ! is_version "$stick_ver"; then
+  stop "Die Version auf dem Stick fehlt."
+fi
 
 CARD=/dev/mmcblk0
 src=$(awk -v m="$root" '$2==m {print $1; exit}' /proc/mounts)
@@ -88,6 +100,9 @@ identity=0
 layout=0
 data_ok=1
 fits=0
+ver_found=0
+ver_same=0
+ver_part=2
 if [ -b "$CARD" ]; then
   card=1
   disk=$(screeno_disk_id "$CARD")
@@ -124,6 +139,11 @@ if [ -b "$CARD" ]; then
       fi
     done
   fi
+  if [ -n "$p1_dir" ] && [ -f "$p1_dir/screeno.slot" ]; then
+    case "$(tr -d '[:space:]' < "$p1_dir/screeno.slot")" in
+      B) ver_part=3 ;;
+    esac
+  fi
   if [ "$p1_owned" -eq 1 ]; then
     umount "$mnt" || true
   fi
@@ -143,6 +163,16 @@ if [ -b "$CARD" ]; then
     if [ -n "$dir" ] && [ -f "$dir/device.json" ]; then
       identity=1
     fi
+    if [ "$n" -eq "$ver_part" ] && [ -n "$dir" ] && [ -f "$dir/usr/share/screeno/build.env" ]; then
+      card_ver=$(awk -F= '$1=="GIT" { gsub(/[[:space:]]/, "", $2); print $2; exit }' \
+        "$dir/usr/share/screeno/build.env")
+      if is_version "$card_ver"; then
+        ver_found=1
+        if [ "$card_ver" = "$stick_ver" ]; then
+          ver_same=1
+        fi
+      fi
+    fi
     if [ "$owned" -eq 1 ]; then
       umount "$mnt" || true
     fi
@@ -152,11 +182,21 @@ if [ -b "$CARD" ]; then
   rmdir "$mnt" 2>/dev/null || true
 fi
 
-choice=$(screeno_decide "$card" "$boot" "$identity" "$layout" "$data_ok" "$fits")
+choice=$(screeno_decide "$card" "$boot" "$identity" "$layout" "$data_ok" "$fits" "$ver_found" "$ver_same")
 case "$choice" in
   nocard) stop "Keine Karte im Gerät. Der Stick beschreibt nur die SD-Karte." ;;
-  boot) stop "Die Karte startet noch. Sie bleibt unverändert." ;;
-  setup) stop "Auf der Karte ist Screeno schon eingerichtet. Sie wird nicht neu beschrieben." ;;
+  boot)
+    if [ "$ver_same" -eq 1 ]; then
+      stop "Die Karte hat schon diese Version. Sie bleibt unverändert."
+    fi
+    stop "Die Karte startet noch. Sie bleibt unverändert."
+    ;;
+  setup)
+    if [ "$ver_same" -eq 1 ]; then
+      stop "Die Karte hat schon diese Version. Sie bleibt unverändert."
+    fi
+    stop "Auf der Karte ist Screeno schon eingerichtet. Sie wird nicht neu beschrieben."
+    ;;
   unreadable) stop "Die Datenpartition ließ sich nicht lesen. Die Karte bleibt unverändert." ;;
   small) stop "Die Karte ist zu klein für die Kartendatei." ;;
   write) ;;
@@ -172,7 +212,11 @@ if [ "$got" != "$need" ]; then
   stop "Die Kartendatei ist unvollständig. Es wurde nichts geschrieben."
 fi
 
-say "Die Karte wird beschrieben. Das Gerät eingeschaltet lassen."
+if [ "$ver_found" -eq 1 ]; then
+  say "Die Version auf der Karte ist eine andere. Die Karte wird beschrieben. Das Gerät eingeschaltet lassen."
+else
+  say "Die Karte wird beschrieben. Das Gerät eingeschaltet lassen."
+fi
 for mp in $(awk '$1 ~ /^\/dev\/mmcblk0/ { print $2 }' /proc/mounts); do
   umount "$mp" 2>/dev/null || umount -l "$mp" 2>/dev/null || true
 done

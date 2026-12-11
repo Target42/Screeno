@@ -71,7 +71,7 @@ case " $cmdline " in
 esac
 for f in boot/vmlinuz-rpi boot/initramfs-rpi boot/modloop-rpi \
   apks/.boot_repository \
-  screeno.img.xz screeno.img.xz.sig screeno.pub screeno.img.size screeno.board \
+  screeno.img.xz screeno.img.xz.sig screeno.pub screeno.img.size screeno.version screeno.board \
   screeno/write.sh screeno/decide.sh localhost.apkovl.tar.gz usercfg.txt Liesmich.txt; do
   [ -f "$DIR/$f" ] || fail "$f fehlt"
 done
@@ -79,6 +79,11 @@ grep -q 'FAT32' "$DIR/Liesmich.txt" || fail "Liesmich nennt kein FAT32"
 grep -q 'nicht in einem Ordner' "$DIR/Liesmich.txt" || fail "Liesmich sagt nicht, wohin die Dateien gehören"
 echo "ok dateien"
 
+ver=$(tr -d '[:space:]' < "$DIR/screeno.version")
+[ "${#ver}" -eq 12 ] || fail "Version ist nicht zwölf Zeichen"
+case "$ver" in
+  *[!0-9a-f]*) fail "Version ist keine Kennung" ;;
+esac
 want=$((TOTAL_SECTORS * 512))
 got=$(tr -d '[:space:]' < "$DIR/screeno.img.size")
 [ "$got" = "$want" ] || fail "Größe $got, erwartet $want"
