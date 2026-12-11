@@ -21,6 +21,35 @@ say() {
   printf '%s\n' "$1" > /dev/tty1 2>/dev/null || true
   printf '%s\n' "$1" > /dev/console 2>/dev/null || true
 }
+show_progress() {
+  printf '\rGeschrieben: %s %%   ' "$1" > /dev/tty1 2>/dev/null || true
+  printf '\rGeschrieben: %s %%   ' "$1" > /dev/console 2>/dev/null || true
+}
+end_progress() {
+  printf '\n' > /dev/tty1 2>/dev/null || true
+  printf '\n' > /dev/console 2>/dev/null || true
+}
+watch_progress() {
+  local before now bytes pct shown
+  before=$1
+  shown=-1
+  while true; do
+    now=$(awk '{ print $7 }' "/sys/class/block/${CARD##*/}/stat")
+    bytes=$(( (now - before) * 512 ))
+    if [ "$bytes" -lt 0 ]; then
+      bytes=0
+    fi
+    if [ "$bytes" -gt "$need" ]; then
+      bytes=$need
+    fi
+    pct=$((bytes * 100 / need))
+    if [ "$pct" -ne "$shown" ]; then
+      show_progress "$pct"
+      shown=$pct
+    fi
+    sleep 1
+  done
+}
 stop() {
   say "$1"
   ok=1
@@ -148,7 +177,20 @@ for mp in $(awk '$1 ~ /^\/dev\/mmcblk0/ { print $2 }' /proc/mounts); do
   umount "$mp" 2>/dev/null || umount -l "$mp" 2>/dev/null || true
 done
 started=1
+before=$(awk '{ print $7 }' "/sys/class/block/${CARD##*/}/stat")
+watch_progress "$before" &
+watcher=$!
+set +e
 xz -d -c "$root/screeno.img.xz" | dd of="$CARD" bs=4194304 conv=fsync
+rc=$?
+set -e
+kill "$watcher" 2>/dev/null || true
+wait "$watcher" 2>/dev/null || true
+if [ "$rc" -eq 0 ]; then
+  show_progress 100
+fi
+end_progress
+[ "$rc" -eq 0 ] || exit "$rc"
 sync
 ok=1
 say "Fertig. Den Stick abziehen und das Gerät neu starten."
