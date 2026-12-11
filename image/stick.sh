@@ -336,7 +336,7 @@ assemble_stick() {
   # erst, wenn /bin/busybox schon im neuen System liegt. Die Paketinstallation
   # beim Booten lässt die Datei nicht zurück.
   echo "Packe das Alpine-System ins Overlay"
-  seed_overlay "$OVERLAY" "$TREE/apks/aarch64" \
+  seed_overlay "$TREE/apks/aarch64" \
     "$CACHE/$XZ_NAME" "$CACHE/$XZ_LIBS_NAME"
   install -D -m 0755 "$ROOT/image/stick/screeno.start" "$OVERLAY/etc/local.d/screeno.start"
   install -D -m 0644 "$ROOT/image/stick/inittab" "$OVERLAY/etc/inittab"
