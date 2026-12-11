@@ -1,3 +1,5 @@
+# Die Initramfs hängt sonst eine Anmeldung an tty1 und überdeckt die Ausgabe.
+tty1::once:/bin/true
 ::sysinit:/sbin/openrc sysinit
 ::sysinit:/sbin/openrc boot
 ::wait:/sbin/openrc default

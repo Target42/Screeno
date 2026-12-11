@@ -106,6 +106,8 @@ need = [
     "bin/sh",
     "lib/ld-musl-aarch64.so.1",
     "sbin/openrc",
+    "sbin/getty",
+    "usr/bin/md5sum",
     "usr/bin/openssl",
     "usr/bin/xz",
     "usr/lib/libcrypto.so.3",
@@ -214,6 +216,26 @@ for path in paths:
     tar = open_apk(path)
     for member in tar.getmembers():
         place(tar, member)
+# apk installiert beim Boot keine Pakete mehr und führt das BusyBox-Skript nicht aus.
+# Ohne diese Links fehlen md5sum und die übrigen Befehle, die OpenRC erwartet.
+paths_file = os.path.join(overlay, "etc", "busybox-paths.d", "busybox")
+if not os.path.isfile(paths_file):
+    sys.exit("busybox-paths fehlt")
+for line in open(paths_file, encoding="utf-8"):
+    rel = line.strip()
+    if not rel or rel.startswith("#"):
+        continue
+    if rel.startswith("/") or ".." in rel.split("/"):
+        sys.exit("unsicherer busybox-pfad: " + rel)
+    dest = os.path.join(overlay, rel)
+    if os.path.lexists(dest):
+        continue
+    parent = os.path.dirname(dest)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    os.symlink("/bin/busybox", dest)
+os.makedirs(os.path.join(overlay, "run"), exist_ok=True)
+os.makedirs(os.path.join(overlay, "tmp"), exist_ok=True)
 missing = [name for name in need if not os.path.lexists(os.path.join(overlay, name))]
 lzma_dir = os.path.join(overlay, "usr", "lib")
 if not os.path.isdir(lzma_dir) or not any(
@@ -344,8 +366,11 @@ assemble_stick() {
   mkdir -p "$OVERLAY/etc/runlevels/default"
   : > "$OVERLAY/etc/.default_boot_services"
   ln -sfn /etc/init.d/local "$OVERLAY/etc/runlevels/default/local"
+  # run muss mit. OpenRC bricht ab, wenn das Verzeichnis fehlt.
+  find "$OVERLAY" -mindepth 1 -maxdepth 1 -printf '%f\n' > "$WORK/overlay-dirs"
+  # shellcheck disable=SC2046
   tar --owner=0 --group=0 -C "$OVERLAY" -czf "$TREE/localhost.apkovl.tar.gz" \
-    bin etc lib sbin usr var
+    $(cat "$WORK/overlay-dirs")
 
   install -D -m 0755 "$ROOT/image/stick/write.sh" "$TREE/screeno/write.sh"
   install -D -m 0755 "$ROOT/image/stick/decide.sh" "$TREE/screeno/decide.sh"
