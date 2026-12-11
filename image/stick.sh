@@ -94,52 +94,132 @@ install_host_tools() {
     openssl python3 tar gzip gawk file
 }
 
-extract_tools() {
+seed_overlay() {
   python3 - "$OVERLAY" "$@" <<'PY'
-import gzip, io, os, sys, tarfile
+import gzip, io, os, shutil, sys, tarfile
+
 overlay = sys.argv[1]
-wanted = {
+repo = sys.argv[2]
+extra = sys.argv[3:]
+need = [
+    "bin/busybox",
+    "bin/sh",
+    "lib/ld-musl-aarch64.so.1",
+    "sbin/openrc",
     "usr/bin/openssl",
     "usr/bin/xz",
-    "usr/lib/libssl.so.3",
     "usr/lib/libcrypto.so.3",
-    "usr/lib/liblzma.so.5",
-}
-found = set()
+    "usr/lib/libssl.so.3",
+]
 
-def take(tar, member, name):
-    if ".." in name.split("/") or name.startswith("/"):
-        sys.exit("unsicherer pfad: " + name)
-    dest = os.path.join(overlay, name)
-    os.makedirs(os.path.dirname(dest), exist_ok=True)
-    if member.issym() or member.islnk():
-        if os.path.lexists(dest):
-            os.remove(dest)
-        os.symlink(member.linkname, dest)
-    elif member.isfile():
-        src = tar.extractfile(member)
-        if src is None:
-            sys.exit("leer: " + name)
-        with open(dest, "wb") as out:
-            out.write(src.read())
-        os.chmod(dest, 0o755 if name.startswith("usr/bin/") else 0o644)
-    else:
-        return
-    found.add(name)
-
-for apk in sys.argv[2:]:
-    data = open(apk, "rb").read()
+def open_apk(path):
+    data = open(path, "rb").read()
     start = data.find(b"\x1f\x8b")
     if start < 0:
-        sys.exit("apk ohne gzip: " + apk)
-    tar = tarfile.open(fileobj=io.BytesIO(gzip.decompress(data[start:])), mode="r:")
+        sys.exit("apk ohne gzip: " + path)
+    return tarfile.open(fileobj=io.BytesIO(gzip.decompress(data[start:])), mode="r:")
+
+def clear(dest):
+    if not os.path.lexists(dest):
+        return
+    if os.path.isdir(dest) and not os.path.islink(dest):
+        shutil.rmtree(dest)
+    else:
+        os.remove(dest)
+
+def place(tar, member):
+    name = member.name.lstrip("./")
+    if not name or name.startswith("/") or ".." in name.split("/"):
+        sys.exit("unsicherer pfad: " + member.name)
+    if "/" not in name and name.startswith("."):
+        return
+    if name == "etc/apk" or name.startswith("etc/apk/"):
+        return
+    if not (member.isdir() or member.isfile() or member.issym() or member.islnk()):
+        return
+    dest = os.path.join(overlay, name)
+    if member.isdir():
+        os.makedirs(dest, exist_ok=True)
+        return
+    parent = os.path.dirname(dest)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    clear(dest)
+    if member.issym():
+        os.symlink(member.linkname, dest)
+        return
+    src = tar.extractfile(member)
+    if src is None:
+        sys.exit("leer: " + name)
+    with open(dest, "wb") as out:
+        out.write(src.read())
+    os.chmod(dest, member.mode & 0o777)
+
+def index_packages():
+    raw = open(os.path.join(repo, "APKINDEX.tar.gz"), "rb").read()
+    idx = tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz")
+    text = idx.extractfile("APKINDEX").read().decode("utf-8")
+    pkgs = {}
+    cur = {}
+    for line in text.splitlines():
+        if not line:
+            if "P" in cur:
+                pkgs[cur["P"]] = cur
+            cur = {}
+            continue
+        if len(line) > 2 and line[1] == ":":
+            cur[line[0]] = line[2:]
+    if "P" in cur:
+        pkgs[cur["P"]] = cur
+    return pkgs
+
+def resolve(pkgs, token, provides):
+    if token.startswith("!"):
+        return []
+    base = token
+    for sep in ("=", "<", ">", "~"):
+        if sep in base:
+            base = base.split(sep, 1)[0]
+    if base in pkgs:
+        return [base]
+    return provides.get(base, [])[:1]
+
+pkgs = index_packages()
+provides = {}
+for name, pkg in pkgs.items():
+    for item in pkg.get("p", "").split():
+        provides.setdefault(item.split("=", 1)[0], []).append(name)
+selected = []
+stack = ["alpine-base", "openssl"]
+while stack:
+    name = stack.pop()
+    if name in selected:
+        continue
+    if name not in pkgs:
+        sys.exit("Paket fehlt im Index: " + name)
+    selected.append(name)
+    for token in pkgs[name].get("D", "").split():
+        for dep in resolve(pkgs, token, provides):
+            if dep not in selected:
+                stack.append(dep)
+paths = []
+for name in selected:
+    filename = name + "-" + pkgs[name]["V"] + ".apk"
+    path = os.path.join(repo, filename)
+    if not os.path.isfile(path):
+        sys.exit("Paketdatei fehlt: " + filename)
+    paths.append(path)
+paths.extend(extra)
+for path in paths:
+    tar = open_apk(path)
     for member in tar.getmembers():
-        name = member.name.lstrip("./")
-        if name in wanted or name.startswith("usr/lib/liblzma.so."):
-            take(tar, member, name)
-missing = [name for name in sorted(wanted) if name not in found]
-if not any(name.startswith("usr/lib/liblzma.so.5.") for name in found):
-    missing.append("usr/lib/liblzma.so.5.*")
+        place(tar, member)
+missing = [name for name in need if not os.path.lexists(os.path.join(overlay, name))]
+lzma_dir = os.path.join(overlay, "usr", "lib")
+if not os.path.isdir(lzma_dir) or not any(
+    name.startswith("liblzma.so.5") for name in os.listdir(lzma_dir)
+):
+    missing.append("usr/lib/liblzma.so.5")
 if missing:
     sys.exit("fehlen im Overlay: " + ", ".join(missing))
 PY
@@ -252,18 +332,20 @@ assemble_stick() {
     exit 1
   fi
 
-  echo "Packe openssl und xz ins Alpine"
-  extract_tools "${ossl[0]}" "${ssl[0]}" "${crypto[0]}" \
+  # Der Start prüft nur, ob screeno-init ausführbar ist. Ausführen kann er es
+  # erst, wenn /bin/busybox schon im neuen System liegt. Die Paketinstallation
+  # beim Booten lässt die Datei nicht zurück.
+  echo "Packe das Alpine-System ins Overlay"
+  seed_overlay "$OVERLAY" "$TREE/apks/aarch64" \
     "$CACHE/$XZ_NAME" "$CACHE/$XZ_LIBS_NAME"
   install -D -m 0755 "$ROOT/image/stick/screeno.start" "$OVERLAY/etc/local.d/screeno.start"
   install -D -m 0644 "$ROOT/image/stick/inittab" "$OVERLAY/etc/inittab"
-  # BusyBox legt /sbin/init nur als Symlink an. Die Initramfs prüft die Datei
-  # von außen, und dieser Symlink ist dort nicht ausführbar.
   install -D -m 0755 "$ROOT/image/stick/screeno-init" "$OVERLAY/sbin/screeno-init"
   mkdir -p "$OVERLAY/etc/runlevels/default"
   : > "$OVERLAY/etc/.default_boot_services"
-  ln -s /etc/init.d/local "$OVERLAY/etc/runlevels/default/local"
-  tar --owner=0 --group=0 -C "$OVERLAY" -czf "$TREE/localhost.apkovl.tar.gz" etc sbin usr
+  ln -sfn /etc/init.d/local "$OVERLAY/etc/runlevels/default/local"
+  tar --owner=0 --group=0 -C "$OVERLAY" -czf "$TREE/localhost.apkovl.tar.gz" \
+    bin etc lib sbin usr var
 
   install -D -m 0755 "$ROOT/image/stick/write.sh" "$TREE/screeno/write.sh"
   install -D -m 0755 "$ROOT/image/stick/decide.sh" "$TREE/screeno/decide.sh"

@@ -95,6 +95,10 @@ members=$(tar -tzf "$DIR/localhost.apkovl.tar.gz" | sed 's|^\./||')
 need() {
   grep -Fxq "$1" <<< "$members" || fail "$2"
 }
+need "bin/busybox" "busybox fehlt im Alpine"
+need "bin/sh" "shell fehlt im Alpine"
+need "lib/ld-musl-aarch64.so.1" "musl fehlt im Alpine"
+need "sbin/openrc" "openrc fehlt im Alpine"
 need "sbin/screeno-init" "screeno-init fehlt"
 need "etc/.default_boot_services" "Startdienste fehlen"
 need "etc/local.d/screeno.start" "Startdienst fehlt"
@@ -119,10 +123,18 @@ fi
 tools=$(mktemp -d)
 tar -xOf "$DIR/localhost.apkovl.tar.gz" usr/bin/openssl > "$tools/openssl"
 tar -xOf "$DIR/localhost.apkovl.tar.gz" usr/bin/xz > "$tools/xz"
+tar -xOf "$DIR/localhost.apkovl.tar.gz" bin/busybox > "$tools/busybox"
 openssl_kind=$(file "$tools/openssl")
 xz_kind=$(file "$tools/xz")
+busybox_kind=$(file "$tools/busybox")
 grep -q 'ARM aarch64' <<< "$openssl_kind" || fail "openssl ist nicht aarch64"
 grep -q 'ARM aarch64' <<< "$xz_kind" || fail "xz ist nicht aarch64"
+grep -q 'ARM aarch64' <<< "$busybox_kind" || fail "busybox ist nicht aarch64"
+busybox_line=$(tar -tvzf "$DIR/localhost.apkovl.tar.gz" bin/busybox)
+case "$busybox_line" in
+  -rwx*) ;;
+  *) fail "busybox ist nicht ausführbar" ;;
+esac
 rm -rf "$tools"
 echo "ok alpine"
 echo "Prüfung bestanden"
