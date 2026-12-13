@@ -1,7 +1,9 @@
 #!/bin/sh
 # Läuft im Alpine auf dem Pi. Prüft die Signatur und schreibt die Kartendatei
-# auf die SD-Karte, wenn die Version auf der Systempartition abweicht oder die
-# Karte nicht mehr startet und Screeno dort nicht eingerichtet ist.
+# auf die SD-Karte, wenn die Karte nicht mehr startet und Screeno dort nicht
+# eingerichtet ist. Weicht die Version ab und lässt sich die Datenpartition
+# lesen, schreibt er nur Boot und die Systempartitionen. Kopplung und Daten
+# bleiben.
 # Steckt beim Start keine Karte, fordert der Bildschirm auf, eine einzulegen,
 # und wartet, bis das Gerät sie erkennt.
 set -eu
@@ -13,6 +15,7 @@ here=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 
 ok=0
 started=0
+p4saved=
 hold() {
   while true; do
     sleep 3600
@@ -57,7 +60,21 @@ stop() {
   ok=1
   hold
 }
-trap 'if [ "$ok" -ne 1 ]; then if [ "$started" -eq 1 ]; then say "Das Schreiben ist fehlgeschlagen. Die Karte ist unvollständig."; else say "Abbruch. Es wurde nichts geschrieben."; fi; fi; hold' EXIT
+# Der Eintrag der Datenpartition im MBR. Das Image enthält die kleine
+# Partition aus dem Build. Eine Karte, die schon lief, hat sie vergrößert.
+restore_p4() {
+  ent=${p4saved:-}
+  if [ -z "$ent" ] || [ ! -f "$ent" ]; then
+    return 0
+  fi
+  if dd if="$ent" of="$CARD" bs=1 seek=494 count=16 conv=notrunc,fsync 2>/dev/null; then
+    rm -f "$ent"
+    p4saved=
+    return 0
+  fi
+  return 1
+}
+trap 'restore_p4 || true; if [ "$ok" -ne 1 ]; then if [ "$started" -eq 1 ]; then say "Das Schreiben ist fehlgeschlagen. Die Karte ist unvollständig."; else say "Abbruch. Es wurde nichts geschrieben."; fi; fi; hold' EXIT
 
 is_version() {
   [ "${#1}" -eq 12 ] || return 1
@@ -65,6 +82,90 @@ is_version() {
     *[!0-9a-f]*) return 1 ;;
   esac
   return 0
+}
+
+part_num() {
+  f="/sys/class/block/${CARD##*/}p$1/$2"
+  if [ ! -r "$f" ]; then
+    return 1
+  fi
+  v=$(tr -d '[:space:]' < "$f")
+  case "$v" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  printf '%s\n' "$v"
+}
+
+# Prüft, dass Boot und die Systempartitionen der Karte zur Kartendatei passen,
+# und merkt sich den Eintrag der Datenpartition.
+prepare_keep() {
+  local mbr ent bytes extract_rc got_s got_n fit
+  img_bytes=$need
+  mbr=$(mktemp)
+  set +e
+  set +o pipefail
+  xz -d -c "$root/screeno.img.xz" 2>/dev/null | dd of="$mbr" bs=512 count=1 conv=fsync >/dev/null 2>&1
+  extract_rc=$?
+  set -e
+  set -o pipefail
+  bytes=$(wc -c < "$mbr" | tr -d '[:space:]')
+  if [ "$extract_rc" -ne 0 ] || [ "$bytes" -ne 512 ]; then
+    stop "Die Partitionen der Kartendatei ließen sich nicht lesen. Es wurde nichts geschrieben."
+  fi
+  line=$(screeno_mbr_part "$mbr" 1) || stop "Die Partitionen der Kartendatei ließen sich nicht lesen. Es wurde nichts geschrieben."
+  i1s=${line%% *}
+  i1n=${line#* }
+  line=$(screeno_mbr_part "$mbr" 2) || stop "Die Partitionen der Kartendatei ließen sich nicht lesen. Es wurde nichts geschrieben."
+  i2s=${line%% *}
+  i2n=${line#* }
+  line=$(screeno_mbr_part "$mbr" 3) || stop "Die Partitionen der Kartendatei ließen sich nicht lesen. Es wurde nichts geschrieben."
+  i3s=${line%% *}
+  i3n=${line#* }
+  line=$(screeno_mbr_part "$mbr" 4) || stop "Die Partitionen der Kartendatei ließen sich nicht lesen. Es wurde nichts geschrieben."
+  i4s=${line%% *}
+  i4n=${line#* }
+  c1s=$(part_num 1 start) || stop "Die Partitionen passen nicht zur Kartendatei. Die Karte bleibt unverändert."
+  c1n=$(part_num 1 size) || stop "Die Partitionen passen nicht zur Kartendatei. Die Karte bleibt unverändert."
+  c2s=$(part_num 2 start) || stop "Die Partitionen passen nicht zur Kartendatei. Die Karte bleibt unverändert."
+  c2n=$(part_num 2 size) || stop "Die Partitionen passen nicht zur Kartendatei. Die Karte bleibt unverändert."
+  c3s=$(part_num 3 start) || stop "Die Partitionen passen nicht zur Kartendatei. Die Karte bleibt unverändert."
+  c3n=$(part_num 3 size) || stop "Die Partitionen passen nicht zur Kartendatei. Die Karte bleibt unverändert."
+  c4s=$(part_num 4 start) || stop "Die Partitionen passen nicht zur Kartendatei. Die Karte bleibt unverändert."
+  c4n=$(part_num 4 size) || stop "Die Partitionen passen nicht zur Kartendatei. Die Karte bleibt unverändert."
+  fit=$(screeno_layout_ok "$c1s" "$c1n" "$c2s" "$c2n" "$c3s" "$c3n" "$c4s" "$c4n" \
+    "$i1s" "$i1n" "$i2s" "$i2n" "$i3s" "$i3n" "$i4s" "$i4n") \
+    || stop "Die Partitionen passen nicht zur Kartendatei. Die Karte bleibt unverändert."
+  if [ "$fit" != yes ]; then
+    stop "Die Partitionen passen nicht zur Kartendatei. Die Karte bleibt unverändert."
+  fi
+  prefix=$((i4s * 512))
+  if [ "$prefix" -le 0 ] || [ "$prefix" -ge "$img_bytes" ]; then
+    stop "Die Partitionen passen nicht zur Kartendatei. Die Karte bleibt unverändert."
+  fi
+  bs=1048576
+  if [ $((prefix % bs)) -ne 0 ]; then
+    bs=512
+  fi
+  count=$((prefix / bs))
+  if [ "$count" -le 0 ]; then
+    stop "Die Partitionen passen nicht zur Kartendatei. Die Karte bleibt unverändert."
+  fi
+  ent=$(mktemp)
+  dd if="$CARD" of="$ent" bs=1 skip=494 count=16 conv=fsync 2>/dev/null \
+    || stop "Die Partitionen passen nicht zur Kartendatei. Die Karte bleibt unverändert."
+  bytes=$(wc -c < "$ent" | tr -d '[:space:]')
+  if [ "$bytes" -ne 16 ]; then
+    rm -f "$ent"
+    stop "Die Partitionen passen nicht zur Kartendatei. Die Karte bleibt unverändert."
+  fi
+  got_s=$(screeno_u32 "$ent" 8) || stop "Die Partitionen passen nicht zur Kartendatei. Die Karte bleibt unverändert."
+  got_n=$(screeno_u32 "$ent" 12) || stop "Die Partitionen passen nicht zur Kartendatei. Die Karte bleibt unverändert."
+  if [ "$got_s" != "$c4s" ] || [ "$got_n" != "$c4n" ]; then
+    rm -f "$ent"
+    stop "Die Partitionen passen nicht zur Kartendatei. Die Karte bleibt unverändert."
+  fi
+  p4saved=$ent
+  rm -f "$mbr"
 }
 
 if ! (set -o pipefail) 2>/dev/null; then
@@ -256,7 +357,7 @@ case "$choice" in
     ;;
   unreadable) stop "Die Datenpartition ließ sich nicht lesen. Die Karte bleibt unverändert." ;;
   small) stop "Die Karte ist zu klein für die Kartendatei." ;;
-  write) ;;
+  write|keep) ;;
   *) stop "Die Karte wurde nicht beschrieben." ;;
 esac
 
@@ -269,7 +370,14 @@ if [ "$got" != "$need" ]; then
   stop "Die Kartendatei ist unvollständig. Es wurde nichts geschrieben."
 fi
 
-if [ "$ver_found" -eq 1 ]; then
+if [ "$choice" = keep ]; then
+  prepare_keep
+  need=$prefix
+fi
+
+if [ "$choice" = keep ]; then
+  say "Die Version auf der Karte ist eine andere. Boot und System werden neu geschrieben. Kopplung und Daten bleiben. Das Gerät eingeschaltet lassen."
+elif [ "$ver_found" -eq 1 ]; then
   say "Die Version auf der Karte ist eine andere. Die Karte wird beschrieben. Das Gerät eingeschaltet lassen."
 else
   say "Die Karte wird beschrieben. Das Gerät eingeschaltet lassen."
@@ -282,9 +390,30 @@ before=$(awk '{ print $7 }' "/sys/class/block/${CARD##*/}/stat")
 watch_progress "$before" &
 watcher=$!
 set +e
-xz -d -c "$root/screeno.img.xz" | dd of="$CARD" bs=4194304 conv=fsync
-rc=$?
+if [ "$choice" = keep ]; then
+  set +o pipefail
+  xz -d -c "$root/screeno.img.xz" 2>/dev/null | dd of="$CARD" bs="$bs" count="$count" conv=fsync
+  rc=$?
+  set -o pipefail
+else
+  xz -d -c "$root/screeno.img.xz" | dd of="$CARD" bs=4194304 conv=fsync
+  rc=$?
+fi
 set -e
+if [ "$choice" = keep ]; then
+  if [ "$rc" -eq 0 ]; then
+    after=$(awk '{ print $7 }' "/sys/class/block/${CARD##*/}/stat")
+    case "$after" in
+      ''|*[!0-9]*) rc=1 ;;
+      *)
+        if [ $((after - before)) -ne $((prefix / 512)) ]; then
+          rc=1
+        fi
+        ;;
+    esac
+  fi
+  restore_p4 || rc=1
+fi
 kill "$watcher" 2>/dev/null || true
 wait "$watcher" 2>/dev/null || true
 if [ "$rc" -eq 0 ]; then

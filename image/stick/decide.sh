@@ -1,6 +1,7 @@
 #!/bin/sh
 # Entscheidet, ob der Stick die SD-Karte beschreibt.
-# Eine andere Version auf der Systempartition wird geschrieben.
+# Eine andere Version auf einer lesbaren Screeno-Datenpartition schreibt
+# Boot und die Systempartitionen neu. Die Datenpartition bleibt.
 # Dieselbe Version bleibt. Eine startende Karte ohne Version bleibt.
 # Eine Screeno-Datenpartition, die sich nicht lesen lässt, bleibt ebenfalls.
 
@@ -36,6 +37,10 @@ screeno_decide() {
       echo small
       return 0
     fi
+    if [ "$layout" -eq 1 ] && [ "$data_ok" -eq 1 ]; then
+      echo keep
+      return 0
+    fi
     echo write
     return 0
   fi
@@ -56,6 +61,71 @@ screeno_decide() {
     return 0
   fi
   echo write
+  return 0
+}
+
+# Start und Größe der MBR-Partition 1 bis 4, eine Zeile.
+screeno_mbr_part() {
+  n=$2
+  case "$n" in
+    1|2|3|4) ;;
+    *) echo "mbr: partition 1 bis 4" >&2; return 2 ;;
+  esac
+  off=$((446 + (n - 1) * 16))
+  start=$(screeno_u32 "$1" $((off + 8))) || return 1
+  size=$(screeno_u32 "$1" $((off + 12))) || return 1
+  printf '%s %s\n' "$start" "$size"
+}
+
+# Vier Byte little-endian an einem Offset, dezimal.
+screeno_u32() {
+  bytes=$(od -An -tx1 -j "$2" -N 4 "$1" 2>/dev/null || true)
+  # shellcheck disable=SC2086
+  set -- $bytes
+  [ "$#" -eq 4 ] || return 1
+  printf '%d\n' "0x$4$3$2$1"
+}
+
+# Karte und Kartendatei: je Start und Größe von Boot, System A, System B und Daten.
+# Boot und beide Systempartitionen müssen gleich liegen.
+# Die Datenpartition muss an derselben Stelle beginnen und mindestens so groß sein.
+screeno_layout_ok() {
+  if [ "$#" -ne 16 ]; then
+    echo "layout: sechzehn Werte" >&2
+    return 2
+  fi
+  for v in "$@"; do
+    case "$v" in
+      ''|*[!0-9]*) echo "layout: nur Zahlen" >&2; return 2 ;;
+    esac
+  done
+  c1s=$1 c1n=$2 c2s=$3 c2n=$4 c3s=$5 c3n=$6 c4s=$7 c4n=$8
+  i1s=$9 i1n=${10} i2s=${11} i2n=${12} i3s=${13} i3n=${14} i4s=${15} i4n=${16}
+  if [ "$i1n" -eq 0 ] || [ "$i2n" -eq 0 ] || [ "$i3n" -eq 0 ] || [ "$i4n" -eq 0 ]; then
+    echo no
+    return 0
+  fi
+  if [ "$i1s" -eq 0 ]; then
+    echo no
+    return 0
+  fi
+  if [ "$c1s" != "$i1s" ] || [ "$c1n" != "$i1n" ] \
+    || [ "$c2s" != "$i2s" ] || [ "$c2n" != "$i2n" ] \
+    || [ "$c3s" != "$i3s" ] || [ "$c3n" != "$i3n" ] \
+    || [ "$c4s" != "$i4s" ]; then
+    echo no
+    return 0
+  fi
+  if [ "$c4n" -lt "$i4n" ]; then
+    echo no
+    return 0
+  fi
+  if [ $((i1s + i1n)) -gt "$i2s" ] || [ $((i2s + i2n)) -gt "$i3s" ] \
+    || [ $((i3s + i3n)) -gt "$i4s" ]; then
+    echo no
+    return 0
+  fi
+  echo yes
   return 0
 }
 
@@ -86,8 +156,11 @@ if [ "${0##*/}" = "decide.sh" ]; then
     expect small 1 0 0 1 1 0 0 0
     expect write 1 0 0 0 1 1 0 0
     expect write 1 0 0 1 1 1 0 0
-    expect write 1 1 1 1 1 1 1 0
-    expect write 1 0 1 1 1 1 1 0
+    expect keep 1 1 1 1 1 1 1 0
+    expect keep 1 0 1 1 1 1 1 0
+    expect keep 1 0 0 1 1 1 1 0
+    expect write 1 1 0 0 1 1 1 0
+    expect small 1 0 0 1 1 0 1 0
     expect boot 1 1 0 0 1 1 1 1
     expect setup 1 0 1 1 1 1 1 1
     expect boot 1 1 0 0 1 1 0 1
@@ -116,6 +189,48 @@ if [ "${0##*/}" = "decide.sh" ]; then
       fail=1
     fi
     rm -f "$tmp" "$short"
+    layout_is() {
+      got=$(screeno_layout_ok \
+        "$2" "$3" "$4" "$5" "$6" "$7" "$8" "$9" \
+        "${10}" "${11}" "${12}" "${13}" "${14}" "${15}" "${16}" "${17}") || fail=1
+      if [ "$got" != "$1" ]; then
+        echo "layout ergab ${got:-leer}, erwartet $1" >&2
+        fail=1
+      fi
+    }
+    layout_is yes \
+      2048 1048576 1050624 6291456 7342080 6291456 13633536 8000000 \
+      2048 1048576 1050624 6291456 7342080 6291456 13633536 524288
+    layout_is yes \
+      2048 1048576 1050624 6291456 7342080 6291456 13633536 524288 \
+      2048 1048576 1050624 6291456 7342080 6291456 13633536 524288
+    layout_is no \
+      2048 1048576 1050624 6291456 7342080 6291456 13633537 8000000 \
+      2048 1048576 1050624 6291456 7342080 6291456 13633536 524288
+    layout_is no \
+      2048 1048576 1050624 6291456 7342080 6291456 13633536 100 \
+      2048 1048576 1050624 6291456 7342080 6291456 13633536 524288
+    layout_is no \
+      2048 1048576 1050624 6291456 7342080 6291457 13633536 524288 \
+      2048 1048576 1050624 6291456 7342080 6291457 13633536 524288
+    if screeno_layout_ok 1 2 3 >/dev/null 2>&1; then
+      echo "layout hat zu wenige Werte akzeptiert" >&2
+      fail=1
+    fi
+    mbr=$(mktemp)
+    dd if=/dev/zero of="$mbr" bs=512 count=1 >/dev/null 2>&1
+    printf '\000\010\000\000' | dd of="$mbr" bs=1 seek=454 conv=notrunc >/dev/null 2>&1
+    printf '\000\000\020\000' | dd of="$mbr" bs=1 seek=458 conv=notrunc >/dev/null 2>&1
+    part=$(screeno_mbr_part "$mbr" 1) || fail=1
+    if [ "$part" != "2048 1048576" ]; then
+      echo "MBR-Partition ergab ${part:-leer}, erwartet 2048 1048576" >&2
+      fail=1
+    fi
+    if screeno_mbr_part "$mbr" 5 >/dev/null 2>&1; then
+      echo "MBR hat eine fünfte Partition akzeptiert" >&2
+      fail=1
+    fi
+    rm -f "$mbr"
     [ "$fail" -eq 0 ]
     echo "ok entscheiden"
     exit 0

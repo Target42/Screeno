@@ -80,6 +80,7 @@ grep -q 'nicht in einem Ordner' "$DIR/Liesmich.txt" || fail "Liesmich sagt nicht
 grep -q 'ohne SD-Karte' "$DIR/Liesmich.txt" || fail "Liesmich sagt nicht, ohne Karte zu starten"
 grep -q 'Karte einzulegen' "$DIR/Liesmich.txt" || fail "Liesmich fordert nicht zum Einlegen auf"
 grep -q 'Bitte eine SD-Karte einlegen.' "$DIR/screeno/write.sh" || fail "Aufforderung auf dem Bildschirm fehlt"
+grep -q 'Kopplung und Daten bleiben.' "$DIR/screeno/write.sh" || fail "Versionswechsel löscht die Kopplung"
 echo "ok dateien"
 
 ver=$(tr -d '[:space:]' < "$DIR/screeno.version")
