@@ -91,8 +91,6 @@ toks=(
   ro
   vt.global_cursor_default=0
   logo.nologo
-  video=HDMI-A-1:1920x1080@60D
-  video=HDMI-A-2:1920x1080@60D
 )
 if [ -f "$A/etc/screeno/debug" ]; then
   toks+=(console=tty1)
@@ -113,6 +111,7 @@ if [ -f "$A/etc/screeno/debug" ]; then
 fi
 case "$cmdline" in
   *init=*) fail "cmdline startet noch init_resize" ;;
+  *video=HDMI-A-*) fail "cmdline erzwingt eine Auflösung" ;;
 esac
 [ "$(tr -d '[:space:]' < "$MNT/boot/screeno.slot")" = A ] || fail "Slot ist nicht A"
 [ ! -e "$MNT/boot/ssh" ] || fail "SSH ist über die Bootpartition eingeschaltet"

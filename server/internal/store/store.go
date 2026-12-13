@@ -23,7 +23,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const deviceCols = `id, secret, account_id, group_id, last_seen_at, paired_at, created_at, orientation, bottom_edge, address, latitude, longitude, timezone`
+const deviceCols = `id, secret, account_id, group_id, last_seen_at, paired_at, created_at, orientation, bottom_edge, address, latitude, longitude, timezone, screen_width, screen_height`
 
 const accountCols = `id, email, name, role, created_at, address, latitude, longitude, timezone`
 
@@ -40,10 +40,16 @@ var (
 	ErrMediaOwner = errors.New("store: media owner")
 	// ErrGone heißt, das Gerät wurde zwischen Prüfen und Schreiben schon gekoppelt.
 	ErrGone = errors.New("store: gone")
-	// ErrOverlap heißt, das Zeitfenster gilt gleichzeitig mit einem anderen.
+	// ErrOverlap heißt, die Uhrzeit gilt gleichzeitig mit einer anderen desselben Tages.
 	ErrOverlap = errors.New("store: overlap")
-	// ErrTooMany heißt, die Gruppe hat schon die Obergrenze an Zeitfenstern.
+	// ErrTooMany heißt, der Plan hat schon die Obergrenze an Uhrzeiten.
 	ErrTooMany = errors.New("store: too many windows")
+	// ErrTooManyPeriods heißt, die Gruppe hat schon die Obergrenze an Zeiträumen.
+	ErrTooManyPeriods = errors.New("store: too many periods")
+	// ErrDay heißt, der Tag hat keine eigene Schleife.
+	ErrDay = errors.New("store: day")
+	// ErrDate heißt, der Zeitraum ist ungültig.
+	ErrDate = errors.New("store: date")
 	// ErrAdminExists heißt, es gibt schon einen Administrator.
 	ErrAdminExists = errors.New("store: admin exists")
 )
@@ -78,17 +84,19 @@ type Group struct {
 // Device ist ein Pi. AccountID ist leer, solange er ungepaart ist.
 // Place ist der gespeicherte Standort des Displays, Orientation die Ausrichtung.
 type Device struct {
-	ID          string
-	Secret      string
-	AccountID   string
-	GroupID     string
-	LastSeen    time.Time
-	PairedAt    time.Time
-	HasPair     bool
-	CreatedAt   time.Time
-	Orientation string
-	BottomEdge  string
-	Place       place.Place
+	ID           string
+	Secret       string
+	AccountID    string
+	GroupID      string
+	LastSeen     time.Time
+	PairedAt     time.Time
+	HasPair      bool
+	CreatedAt    time.Time
+	Orientation  string
+	BottomEdge   string
+	Place        place.Place
+	ScreenWidth  int
+	ScreenHeight int
 }
 
 // Media ist ein gespeichertes Bild. PortraitPath ist leer, wenn es keine Hochkantfassung gibt.
@@ -192,6 +200,16 @@ func migrate(db *sql.DB) error {
 	}
 	if version < 5 {
 		if err := migrateV5(db); err != nil {
+			return err
+		}
+	}
+	if version < 6 {
+		if err := migrateV6(db); err != nil {
+			return err
+		}
+	}
+	if version < 7 {
+		if err := migrateV7(db); err != nil {
 			return err
 		}
 	}
@@ -318,6 +336,278 @@ func migrateV4(db *sql.DB) error {
 	return tx.Commit()
 }
 
+func migrateV6(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmts := []string{
+		`ALTER TABLE devices ADD COLUMN screen_width INTEGER`,
+		`ALTER TABLE devices ADD COLUMN screen_height INTEGER`,
+		`INSERT INTO schema_migrations (version) VALUES (6)`,
+	}
+	for _, stmt := range stmts {
+		if _, err := tx.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate v6: %w", err)
+		}
+	}
+	return tx.Commit()
+}
+
+func migrateV7(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmts := []string{
+		`CREATE TABLE plans (
+			id TEXT PRIMARY KEY,
+			group_id TEXT NOT NULL REFERENCES device_groups(id),
+			name TEXT NOT NULL,
+			start_date TEXT,
+			end_date TEXT,
+			created_at INTEGER NOT NULL
+		)`,
+		`CREATE UNIQUE INDEX idx_plans_standing ON plans (group_id) WHERE start_date IS NULL`,
+		`CREATE INDEX idx_plans_group ON plans (group_id, start_date, id)`,
+		`CREATE TABLE plan_days (
+			plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+			weekday INTEGER NOT NULL CHECK (weekday BETWEEN 0 AND 6),
+			mode TEXT NOT NULL CHECK (mode IN ('own', 'previous')),
+			PRIMARY KEY (plan_id, weekday)
+		)`,
+		`CREATE TABLE plan_windows (
+			id TEXT PRIMARY KEY,
+			plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+			weekday INTEGER NOT NULL CHECK (weekday BETWEEN 0 AND 6),
+			name TEXT NOT NULL,
+			start_minute INTEGER NOT NULL,
+			end_minute INTEGER NOT NULL,
+			created_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX idx_plan_windows_day ON plan_windows (plan_id, weekday, start_minute, id)`,
+		`CREATE TABLE loop_items_v3 (
+			id TEXT PRIMARY KEY,
+			group_id TEXT NOT NULL REFERENCES device_groups(id),
+			plan_id TEXT REFERENCES plans(id) ON DELETE CASCADE,
+			weekday INTEGER,
+			window_id TEXT REFERENCES plan_windows(id) ON DELETE CASCADE,
+			position INTEGER NOT NULL,
+			media_id TEXT NOT NULL REFERENCES media(id),
+			duration_seconds INTEGER NOT NULL
+		)`,
+		`INSERT INTO plans (id, group_id, name, start_date, end_date, created_at)
+			SELECT lower(hex(randomblob(16))), id, '', NULL, NULL, created_at FROM device_groups`,
+		`INSERT INTO loop_items_v3 (id, group_id, plan_id, weekday, window_id, position, media_id, duration_seconds)
+			SELECT id, group_id, NULL, NULL, NULL, position, media_id, duration_seconds
+			FROM loop_items WHERE window_id IS NULL`,
+	}
+	for _, stmt := range stmts {
+		if _, err := tx.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate v7: %w", err)
+		}
+	}
+	if err := convertOldWindows(tx); err != nil {
+		return err
+	}
+	for _, stmt := range []string{
+		`DROP TABLE loop_items`,
+		`DROP TABLE windows`,
+		`ALTER TABLE loop_items_v3 RENAME TO loop_items`,
+		`CREATE UNIQUE INDEX idx_loop_standard ON loop_items (group_id, position) WHERE plan_id IS NULL AND weekday IS NULL AND window_id IS NULL`,
+		`CREATE UNIQUE INDEX idx_loop_plan ON loop_items (plan_id, position) WHERE plan_id IS NOT NULL AND weekday IS NULL AND window_id IS NULL`,
+		`CREATE UNIQUE INDEX idx_loop_day ON loop_items (plan_id, weekday, position) WHERE weekday IS NOT NULL AND window_id IS NULL`,
+		`CREATE UNIQUE INDEX idx_loop_window ON loop_items (window_id, position) WHERE window_id IS NOT NULL`,
+		`CREATE INDEX idx_loop_group ON loop_items (group_id, plan_id, weekday, position)`,
+		`INSERT INTO schema_migrations (version) VALUES (7)`,
+	} {
+		if _, err := tx.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate v7: %w", err)
+		}
+	}
+	return tx.Commit()
+}
+
+// convertOldWindows überführt die früheren mehrtägigen Fenster in Tage mit eigener Schleife.
+// Ein Fenster über Mitternacht wird in den Abend des Tages und den Morgen des Folgetags geteilt.
+func convertOldWindows(tx *sql.Tx) error {
+	standing := map[string]string{}
+	rows, err := tx.Query(`SELECT id, group_id FROM plans WHERE start_date IS NULL`)
+	if err != nil {
+		return fmt.Errorf("migrate v7: %w", err)
+	}
+	for rows.Next() {
+		var id, groupID string
+		if err := rows.Scan(&id, &groupID); err != nil {
+			rows.Close()
+			return fmt.Errorf("migrate v7: %w", err)
+		}
+		standing[groupID] = id
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("migrate v7: %w", err)
+	}
+	rows.Close()
+
+	standards := map[string][]LoopDraft{}
+	rows, err = tx.Query(`
+		SELECT group_id, media_id, duration_seconds
+		FROM loop_items WHERE window_id IS NULL
+		ORDER BY group_id, position`)
+	if err != nil {
+		return fmt.Errorf("migrate v7: %w", err)
+	}
+	for rows.Next() {
+		var groupID string
+		var item LoopDraft
+		if err := rows.Scan(&groupID, &item.MediaID, &item.DurationSeconds); err != nil {
+			rows.Close()
+			return fmt.Errorf("migrate v7: %w", err)
+		}
+		standards[groupID] = append(standards[groupID], item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("migrate v7: %w", err)
+	}
+	rows.Close()
+
+	type oldItem struct {
+		mediaID  string
+		duration int
+	}
+	items := map[string][]oldItem{}
+	rows, err = tx.Query(`
+		SELECT window_id, media_id, duration_seconds
+		FROM loop_items WHERE window_id IS NOT NULL
+		ORDER BY window_id, position`)
+	if err != nil {
+		return fmt.Errorf("migrate v7: %w", err)
+	}
+	for rows.Next() {
+		var windowID string
+		var item oldItem
+		if err := rows.Scan(&windowID, &item.mediaID, &item.duration); err != nil {
+			rows.Close()
+			return fmt.Errorf("migrate v7: %w", err)
+		}
+		items[windowID] = append(items[windowID], item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("migrate v7: %w", err)
+	}
+	rows.Close()
+
+	rows, err = tx.Query(`SELECT id, group_id, name, weekdays, start_minute, end_minute, created_at FROM windows`)
+	if err != nil {
+		return fmt.Errorf("migrate v7: %w", err)
+	}
+	type oldWindow struct {
+		id, groupID, name    string
+		weekdays, start, end int
+		created              int64
+	}
+	var olds []oldWindow
+	for rows.Next() {
+		var old oldWindow
+		if err := rows.Scan(&old.id, &old.groupID, &old.name, &old.weekdays, &old.start, &old.end, &old.created); err != nil {
+			rows.Close()
+			return fmt.Errorf("migrate v7: %w", err)
+		}
+		olds = append(olds, old)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("migrate v7: %w", err)
+	}
+	rows.Close()
+
+	type placed struct{ start, end int }
+	taken := map[string][]placed{}
+	copied := map[string]bool{}
+	for _, old := range olds {
+		id, groupID, name := old.id, old.groupID, old.name
+		weekdays, start, end, created := old.weekdays, old.start, old.end, old.created
+		planID := standing[groupID]
+		if planID == "" {
+			continue
+		}
+		if end == 0 && start > 0 {
+			end = 24 * 60
+		}
+		if start == end || start < 0 || end < 0 {
+			continue
+		}
+		type piece struct {
+			day, start, end int
+		}
+		var pieces []piece
+		for day := 0; day < 7; day++ {
+			if weekdays&(1<<uint(day)) == 0 {
+				continue
+			}
+			if start < end {
+				pieces = append(pieces, piece{day, start, end})
+				continue
+			}
+			pieces = append(pieces, piece{day, start, 24 * 60})
+			if end > 0 {
+				pieces = append(pieces, piece{(day + 1) % 7, 0, end})
+			}
+		}
+		for _, piece := range pieces {
+			key := fmt.Sprintf("%s:%d", planID, piece.day)
+			clash := false
+			for _, have := range taken[key] {
+				if have.start < piece.end && piece.start < have.end {
+					clash = true
+					break
+				}
+			}
+			if clash {
+				continue
+			}
+			taken[key] = append(taken[key], placed{piece.start, piece.end})
+			if !copied[key] {
+				if _, err := tx.Exec(`
+					INSERT INTO plan_days (plan_id, weekday, mode) VALUES (?, ?, 'own')
+					ON CONFLICT (plan_id, weekday) DO UPDATE SET mode = 'own'`, planID, piece.day); err != nil {
+					return fmt.Errorf("migrate v7: %w", err)
+				}
+				for i, item := range standards[groupID] {
+					if _, err := tx.Exec(`
+						INSERT INTO loop_items_v3 (id, group_id, plan_id, weekday, window_id, position, media_id, duration_seconds)
+						VALUES (?, ?, ?, ?, NULL, ?, ?, ?)`,
+						newID(), groupID, planID, piece.day, i, item.MediaID, item.DurationSeconds); err != nil {
+						return fmt.Errorf("migrate v7: %w", err)
+					}
+				}
+				copied[key] = true
+			}
+			windowID := newID()
+			if _, err := tx.Exec(`
+				INSERT INTO plan_windows (id, plan_id, weekday, name, start_minute, end_minute, created_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?)`,
+				windowID, planID, piece.day, name, piece.start, piece.end, created); err != nil {
+				return fmt.Errorf("migrate v7: %w", err)
+			}
+			for i, item := range items[id] {
+				if _, err := tx.Exec(`
+					INSERT INTO loop_items_v3 (id, group_id, plan_id, weekday, window_id, position, media_id, duration_seconds)
+					VALUES (?, ?, NULL, NULL, ?, ?, ?, ?)`,
+					newID(), groupID, windowID, i, item.mediaID, item.duration); err != nil {
+					return fmt.Errorf("migrate v7: %w", err)
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func migrateV5(db *sql.DB) error {
 	tx, err := db.Begin()
 	if err != nil {
@@ -430,10 +720,14 @@ func (s *Store) CreateAccount(ctx context.Context, email, passwordHash, name str
 	if err != nil {
 		return Account{}, err
 	}
+	groupID := newID()
 	_, err = tx.ExecContext(ctx,
 		`INSERT INTO device_groups (id, account_id, name, created_at) VALUES (?, ?, ?, ?)`,
-		newID(), acc.ID, domain.DefaultGroupName, millis(acc.CreatedAt))
+		groupID, acc.ID, domain.DefaultGroupName, millis(acc.CreatedAt))
 	if err != nil {
+		return Account{}, err
+	}
+	if _, err := ensureStanding(ctx, tx, groupID, acc.CreatedAt); err != nil {
 		return Account{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -595,6 +889,14 @@ func (s *Store) touch(ctx context.Context, d Device, secret string, now time.Tim
 	return d, nil
 }
 
+// SetScreenSize merkt die gemeldete Bildgröße. Die Ausrichtung bleibt unberührt.
+func (s *Store) SetScreenSize(ctx context.Context, id string, width, height int) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE devices SET screen_width = ?, screen_height = ? WHERE id = ?`,
+		width, height, id)
+	return err
+}
+
 // UnpairedSince liefert Geräte ohne Account, die seit since gesehen wurden.
 func (s *Store) UnpairedSince(ctx context.Context, since time.Time) ([]Device, error) {
 	rows, err := s.db.QueryContext(ctx, `
@@ -716,6 +1018,9 @@ func (s *Store) CreateGroup(ctx context.Context, accountID, name string, now tim
 	if err != nil {
 		return Group{}, err
 	}
+	if _, err := ensureStanding(ctx, s.db, g.ID, g.CreatedAt); err != nil {
+		return Group{}, err
+	}
 	return g, nil
 }
 
@@ -813,7 +1118,7 @@ func (s *Store) ReplaceLoop(ctx context.Context, accountID, groupID string, item
 	if err := ownGroup(ctx, tx, accountID, groupID); err != nil {
 		return err
 	}
-	if err := replaceItems(ctx, tx, accountID, groupID, "", items); err != nil {
+	if err := replaceStandard(ctx, tx, accountID, groupID, items); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -825,7 +1130,7 @@ func (s *Store) Loop(ctx context.Context, groupID string) ([]LoopRow, error) {
 		SELECT li.position, li.media_id, li.duration_seconds, m.portrait_path
 		FROM loop_items li
 		JOIN media m ON m.id = li.media_id
-		WHERE li.group_id = ? AND li.window_id IS NULL
+		WHERE li.group_id = ? AND li.plan_id IS NULL AND li.weekday IS NULL AND li.window_id IS NULL
 		ORDER BY li.position`, groupID)
 	if err != nil {
 		return nil, err
@@ -884,8 +1189,10 @@ func scanDevice(sc scanner) (Device, error) {
 	var latitude, longitude sql.NullFloat64
 	var last, created int64
 	var paired sql.NullInt64
+	var screenWidth, screenHeight sql.NullInt64
 	err := sc.Scan(&d.ID, &d.Secret, &account, &group, &last, &paired, &created,
-		&d.Orientation, &bottom, &address, &latitude, &longitude, &timezone)
+		&d.Orientation, &bottom, &address, &latitude, &longitude, &timezone,
+		&screenWidth, &screenHeight)
 	if err != nil {
 		return Device{}, err
 	}
@@ -901,6 +1208,12 @@ func scanDevice(sc scanner) (Device, error) {
 	}
 	if d.Orientation == "" {
 		d.Orientation = "landscape"
+	}
+	if screenWidth.Valid {
+		d.ScreenWidth = int(screenWidth.Int64)
+	}
+	if screenHeight.Valid {
+		d.ScreenHeight = int(screenHeight.Int64)
 	}
 	return d, nil
 }

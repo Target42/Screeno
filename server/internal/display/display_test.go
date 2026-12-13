@@ -29,6 +29,43 @@ func TestNormalize(t *testing.T) {
 	}
 }
 
+func TestFrames(t *testing.T) {
+	lw, lh, pw, ph := Frames(nil)
+	if lw != 1920 || lh != 1080 || pw != 1080 || ph != 1920 {
+		t.Fatalf("default %d×%d %d×%d", lw, lh, pw, ph)
+	}
+
+	lw, lh, pw, ph = Frames([]Panel{{Width: 1280, Height: 720, Orientation: Landscape}})
+	if lw != 1280 || lh != 720 || pw != 720 || ph != 1280 {
+		t.Fatalf("one screen %d×%d %d×%d", lw, lh, pw, ph)
+	}
+
+	lw, lh, pw, ph = Frames([]Panel{
+		{Width: 800, Height: 480, Orientation: Landscape},
+		{Width: 1920, Height: 1080, Orientation: Landscape},
+	})
+	if lw != 1920 || lh != 1080 || pw != 1080 || ph != 1920 {
+		t.Fatalf("largest %d×%d %d×%d", lw, lh, pw, ph)
+	}
+
+	lw, lh, pw, ph = Frames([]Panel{{
+		Width: 1920, Height: 1080, Orientation: Portrait, BottomEdge: EdgeLeft,
+	}})
+	if lw != 1920 || lh != 1080 || pw != 1080 || ph != 1920 {
+		t.Fatalf("turned panel %d×%d %d×%d", lw, lh, pw, ph)
+	}
+
+	lw, lh, pw, ph = Frames([]Panel{{Width: 8000, Height: 2000, Orientation: Landscape}})
+	if lw != 4096 || lh != 1024 || pw != 1024 || ph != 4096 {
+		t.Fatalf("capped %d×%d %d×%d", lw, lh, pw, ph)
+	}
+
+	lw, lh, _, _ = Frames([]Panel{{Width: 0, Height: 0, Orientation: Landscape}})
+	if lw != 1920 || lh != 1080 {
+		t.Fatalf("unreported %d×%d", lw, lh)
+	}
+}
+
 func TestRendition(t *testing.T) {
 	if v, f := Rendition(Landscape, true); v != Landscape || f != FitExact {
 		t.Fatalf("landscape %s %s", v, f)

@@ -77,6 +77,9 @@ for f in boot/vmlinuz-rpi boot/initramfs-rpi boot/modloop-rpi \
 done
 grep -q 'FAT32' "$DIR/Liesmich.txt" || fail "Liesmich nennt kein FAT32"
 grep -q 'nicht in einem Ordner' "$DIR/Liesmich.txt" || fail "Liesmich sagt nicht, wohin die Dateien gehören"
+grep -q 'ohne SD-Karte' "$DIR/Liesmich.txt" || fail "Liesmich sagt nicht, ohne Karte zu starten"
+grep -q 'Karte einzulegen' "$DIR/Liesmich.txt" || fail "Liesmich fordert nicht zum Einlegen auf"
+grep -q 'Bitte eine SD-Karte einlegen.' "$DIR/screeno/write.sh" || fail "Aufforderung auf dem Bildschirm fehlt"
 echo "ok dateien"
 
 ver=$(tr -d '[:space:]' < "$DIR/screeno.version")

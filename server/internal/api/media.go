@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"screeno/server/internal/display"
 	"screeno/server/internal/domain"
 	"screeno/server/internal/media"
 	"screeno/server/internal/store"
@@ -51,7 +52,11 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 
 // saveUpload wandelt die Datei und legt die Fassungen beim Account ab.
 func (s *Server) saveUpload(ctx context.Context, accountID, filename string, data []byte) (store.Media, error) {
-	res, err := media.Convert(data)
+	landW, landH, portW, portH, err := s.framesFor(ctx, accountID)
+	if err != nil {
+		return store.Media{}, err
+	}
+	res, err := media.ConvertTo(data, landW, landH, portW, portH)
 	if err != nil {
 		return store.Media{}, err
 	}
@@ -99,6 +104,25 @@ func (s *Server) saveUpload(ctx context.Context, accountID, filename string, dat
 		return store.Media{}, err
 	}
 	return rec, nil
+}
+
+// framesFor nennt die Fassung des Accounts. Ohne gemeldete Bildschirme bleibt die Standardgröße.
+func (s *Server) framesFor(ctx context.Context, accountID string) (int, int, int, int, error) {
+	devs, err := s.store.Devices(ctx, accountID)
+	if err != nil {
+		return 0, 0, 0, 0, err
+	}
+	panels := make([]display.Panel, 0, len(devs))
+	for _, dev := range devs {
+		panels = append(panels, display.Panel{
+			Width:       dev.ScreenWidth,
+			Height:      dev.ScreenHeight,
+			Orientation: dev.Orientation,
+			BottomEdge:  dev.BottomEdge,
+		})
+	}
+	landW, landH, portW, portH := display.Frames(panels)
+	return landW, landH, portW, portH, nil
 }
 
 func (s *Server) listMedia(w http.ResponseWriter, r *http.Request) {

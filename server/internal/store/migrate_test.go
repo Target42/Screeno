@@ -6,8 +6,6 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
-
-	"screeno/server/internal/schedule"
 )
 
 func TestUpgradeFromV1KeepsStandardLoop(t *testing.T) {
@@ -61,14 +59,17 @@ func TestUpgradeFromV1KeepsStandardLoop(t *testing.T) {
 	if len(rows) != 1 || rows[0].MediaID != mediaID || rows[0].DurationSeconds != 10 {
 		t.Fatalf("loop %+v", rows)
 	}
-	days, err := schedule.ParseWeekdays([]string{"mon"})
-	if err != nil {
+	var planID string
+	if err := st.db.QueryRow(`SELECT id FROM plans WHERE group_id = ? AND start_date IS NULL`, groupID).Scan(&planID); err != nil {
 		t.Fatal(err)
 	}
-	created, err := st.CreateWindow(context.Background(), accountID, Window{
-		GroupID:     groupID,
+	if err := st.SetDayMode(context.Background(), accountID, planID, 0, "own"); err != nil {
+		t.Fatal(err)
+	}
+	created, err := st.CreatePlanWindow(context.Background(), accountID, PlanWindow{
+		PlanID:      planID,
 		Name:        "Früh",
-		Weekdays:    int(days),
+		Weekday:     0,
 		StartMinute: 8 * 60,
 		EndMinute:   12 * 60,
 	}, []LoopDraft{{MediaID: mediaID, DurationSeconds: 8}})
@@ -82,7 +83,7 @@ func TestUpgradeFromV1KeepsStandardLoop(t *testing.T) {
 	if len(rows) != 1 || rows[0].DurationSeconds != 10 {
 		t.Fatalf("standard loop changed: %+v", rows)
 	}
-	if err := st.DeleteWindow(context.Background(), accountID, groupID, created.ID); err != nil {
+	if err := st.DeletePlanWindow(context.Background(), accountID, groupID, created.ID); err != nil {
 		t.Fatal(err)
 	}
 	var left int
@@ -98,6 +99,13 @@ func TestUpgradeFromV1KeepsStandardLoop(t *testing.T) {
 	}
 	if orientation != 1 {
 		t.Fatal("orientation column missing after upgrade")
+	}
+	var screenWidth int
+	if err := st.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('devices') WHERE name = 'screen_width'`).Scan(&screenWidth); err != nil {
+		t.Fatal(err)
+	}
+	if screenWidth != 1 {
+		t.Fatal("screen size column missing after upgrade")
 	}
 	var role string
 	if err := st.db.QueryRow(`SELECT role FROM accounts WHERE id = ?`, accountID).Scan(&role); err != nil {

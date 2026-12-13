@@ -18,7 +18,7 @@ Interne und öffentliche Spots, die gelaufen sind, stehen auf der öffentlichen 
 
 Ein Spot ist ein Bild, eine Bildfolge oder ein Video. Jedes davon ergibt einen Lauf. Die Ausspielung ist stumm.
 
-Der Server hält zu jedem Spot eine Fassung quer, 1920×1080. Liefert der Kunde eine hochkantige Vorlage, entsteht dazu eine Fassung hochkant, 1080×1920. Der Pi holt die Fassung seiner Ausrichtung. Fehlt sie, zeigt er die vorhandene vollständig und zentriert, der Rest des Bildes bleibt schwarz. Was sich nicht wandeln lässt, lehnt der Upload ab.
+Der Server hält zu jedem Spot eine Fassung quer. Liefert der Kunde eine hochkantige Vorlage, entsteht dazu eine Fassung hochkant. Die Kanten sind die des größten gemeldeten Bildschirms dieser Ausrichtung. Hat noch kein Display eine Größe gemeldet, bleibt die Fassung quer 1920×1080 und hochkant 1080×1920. Größere Vorlagen rechnet der Browser vor dem Hochladen auf diese Größe herunter. Der Pi holt die Fassung seiner Ausrichtung und setzt sie in die gemeldete Bildschirmgröße. Fehlt sie, zeigt er die vorhandene vollständig und zentriert, der Rest des Bildes bleibt schwarz. Was sich nicht wandeln lässt, lehnt der Upload ab. Die Bildschirmgröße legt die Ausrichtung nicht fest.
 
 - **Bild:** JPEG oder PNG in der Größe der Fassung. Die Anzeigedauer steht im Plan. Voreingestellt sind 10 Sekunden. Die Obergrenze ist die maximale Spotlänge.
 - **Bildfolge:** geordnete Bilder in der Größe der Fassung. Die Dauer der Folge steht im Plan, voreingestellt sind 10 Sekunden, und wird gleichmäßig auf die Bilder verteilt. Der Plan kann einzelnen Bildern eine eigene Zeit geben. Die Summe bleibt innerhalb der maximalen Spotlänge.
@@ -57,11 +57,19 @@ Die Plattform setzt eine maximale Spotlänge. Startwert sind 30 Sekunden. Länge
 
 Jedes Display ist ein eigener Pi und gehört zu genau einer Gerätegruppe des Kunden. Die Gruppe aller eigenen Geräte ist der Normalfall. Eine Gruppe darf auch nur ein Gerät enthalten.
 
-Eine Gerätegruppe hat Zeitfenster mit Wochentagen und Uhrzeiten. Jedes Fenster hat eine eigene Schleife. Trifft kein Fenster zu, läuft die Standard-Schleife der Gruppe.
+Eine Gerätegruppe hat eine Standard-Schleife. Sie läuft, solange weder der Wochenplan noch ein Zeitraum eine andere Schleife nennt. Wochentage, Uhrzeiten und Zeiträume trägt man nur ein, wo sich die Schleife ändern soll.
+
+Der Wochenplan gilt an jedem Datum. Ein Wochentag hat eine eigene Schleife, den Verweis „Wie Vortag“ oder keine Angabe. Ohne Angabe läuft an diesem Tag die Standard-Schleife. „Wie Vortag“ übernimmt den ganzen vorherigen Wochentag, samt seiner Uhrzeiten. Der Donnerstag folgt damit dem Mittwoch. Eine Änderung an der Quelle gilt auch für die Tage, die noch auf sie zeigen. Die Kette läuft zurück, bis ein Tag eine eigene Schleife hat. Zeigen alle sieben nur auf den Vortag, läuft die Standard-Schleife.
+
+Ein Wochentag mit eigener Schleife kann Uhrzeiten dazunehmen. In so einem Fenster läuft eine eigene Schleife, zum Beispiel von 11 bis 13 Uhr die Werbung für den Mittagstisch. Darin stehen die Spots, die in dieser Zeit laufen sollen. Mit dem Ende der Uhrzeit gilt wieder die Schleife des Tages. Die Fenster eines Tages überlappen sich nicht. Ein Fenster beginnt und endet am selben Tag. Für jede Schleife gelten die Regeln der Ausspielung.
+
+Ein Zeitraum ist ein weiterer Wochenplan mit erstem und letztem Tag, etwa vom 1.12.2026 bis zum 14.12.2026. Beide Tage gehören dazu. An diesen Tagen gilt nur dieser Plan, mit eigener Standard-Schleife, eigenen Wochentagen und eigenen Uhrzeiten. Liegen zwei Zeiträume auf demselben Tag, gilt der kürzere. Sind beide gleich lang, gilt der mit dem späteren Anfang.
+
+Die Zeiten gelten in der Zeitzone des Displays. Der Server löst „Wie Vortag“ auf und schickt dem Gerät nur konkrete Fenster.
 
 Jedes Display speichert einen eigenen Standort. Vorgeschlagen wird die Adresse des Kunden. Eine Gerätegruppe kann einen anderen Vorschlag tragen. Ein Kunde kann Displays an mehreren Orten betreiben. Der Radius eines öffentlichen Spots wird gegen den gespeicherten Standort des Displays geprüft.
 
-Jedes Display hat eine Ausrichtung, quer oder hochkant. Voreingestellt ist quer. Bei Hochkant legt der Kunde fest, welche Kante unten ist. Dieselbe Schleife gilt für beide Ausrichtungen. Die Ausrichtung wählt nur die Fassung. Gedreht wird auf dem Pi. Im Menü des Bildschirms bleibt die Drehung aus.
+Jedes Display hat eine Ausrichtung, quer oder hochkant. Voreingestellt ist quer. Bei Hochkant legt der Kunde fest, welche Kante unten ist. Die gemeldete Bildgröße ändert daran nichts. Dieselbe Schleife gilt für beide Ausrichtungen. Die Ausrichtung wählt nur die Fassung. Gedreht wird auf dem Pi. Im Menü des Bildschirms bleibt die Drehung aus.
 
 ## Offen
 

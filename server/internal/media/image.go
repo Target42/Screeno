@@ -1,8 +1,9 @@
 // Package media macht aus einem Upload die Fassungen, die der Pi abholt.
 //
-// Jedes Bild bekommt eine Querfassung 1920×1080. Ist die Vorlage nach dem
-// Ausrichten höher als breit, entsteht dazu eine Hochkantfassung 1080×1920.
-// Das Bild wird vollständig hineingesetzt und zentriert, der Rest ist schwarz.
+// Jedes Bild bekommt eine Querfassung. Ist die Vorlage nach dem Ausrichten
+// höher als breit, entsteht dazu eine Hochkantfassung. Die Kanten nennt der
+// Aufrufer. Das Bild wird vollständig hineingesetzt und zentriert, der Rest
+// ist schwarz.
 package media
 
 import (
@@ -57,8 +58,18 @@ func (r Result) Ext() string {
 	return "jpg"
 }
 
-// Convert prüft und wandelt die hochgeladenen Bytes.
+// Convert prüft und wandelt die hochgeladenen Bytes auf die Standardfassung.
 func Convert(data []byte) (Result, error) {
+	return ConvertTo(data, domain.LandscapeWidth, domain.LandscapeHeight, domain.PortraitWidth, domain.PortraitHeight)
+}
+
+// ConvertTo prüft und wandelt auf die genannten Fassungen.
+func ConvertTo(data []byte, landW, landH, portW, portH int) (Result, error) {
+	if landW < 1 || landH < 1 || portW < 1 || portH < 1 ||
+		landW > domain.MaxRenditionEdge || landH > domain.MaxRenditionEdge ||
+		portW > domain.MaxRenditionEdge || portH > domain.MaxRenditionEdge {
+		return Result{}, ErrConvert
+	}
 	if len(data) == 0 || len(data) > domain.MaxImageBytes {
 		return Result{}, ErrTooLarge
 	}
@@ -84,7 +95,7 @@ func Convert(data []byte) (Result, error) {
 		return Result{}, ErrEdge
 	}
 
-	landscape, err := encode(letterbox(img, domain.LandscapeWidth, domain.LandscapeHeight), format)
+	landscape, err := encode(letterbox(img, landW, landH), format)
 	if err != nil {
 		return Result{}, ErrConvert
 	}
@@ -95,7 +106,7 @@ func Convert(data []byte) (Result, error) {
 		Landscape:    landscape,
 	}
 	if sh > sw {
-		portrait, err := encode(letterbox(img, domain.PortraitWidth, domain.PortraitHeight), format)
+		portrait, err := encode(letterbox(img, portW, portH), format)
 		if err != nil {
 			return Result{}, ErrConvert
 		}

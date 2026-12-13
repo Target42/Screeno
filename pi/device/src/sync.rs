@@ -1,5 +1,6 @@
-//! Die Abfrage `GET /v1/sync`. Der Server hat die Schleife schon aufgelöst.
+//! Die Abfrage `GET /v1/sync`. Der Server hat „Wie Vortag“ schon aufgelöst.
 //! Der Pi lädt die genannten Fassungen und entscheidet, was davon auf die Platte darf.
+//! Welche Schleife gilt, wählt der Player nach der Geräteuhr.
 
 use serde::Deserialize;
 
@@ -24,11 +25,61 @@ pub struct SyncBody {
     #[serde(default)]
     pub rotation_degrees: i32,
     #[serde(default)]
+    pub timezone: String,
+    #[serde(default)]
     pub pairing_code: String,
     #[serde(default)]
     pub loop_source: String,
     #[serde(default, rename = "loop")]
     pub items: Vec<SyncItem>,
+    #[serde(default)]
+    pub schedule: Option<SyncSchedule>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SyncSchedule {
+    #[serde(default, rename = "loop")]
+    pub standard: Vec<SyncItem>,
+    #[serde(default)]
+    pub days: Vec<SyncDay>,
+    #[serde(default)]
+    pub periods: Vec<SyncPeriod>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SyncDay {
+    #[serde(default)]
+    pub weekday: String,
+    #[serde(default, rename = "loop")]
+    pub items: Vec<SyncItem>,
+    #[serde(default)]
+    pub windows: Vec<SyncWindow>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SyncWindow {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub start: String,
+    #[serde(default)]
+    pub end: String,
+    #[serde(default, rename = "loop")]
+    pub items: Vec<SyncItem>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SyncPeriod {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub start: String,
+    #[serde(default)]
+    pub end: String,
+    #[serde(default, rename = "loop")]
+    pub standard: Vec<SyncItem>,
+    #[serde(default)]
+    pub days: Vec<SyncDay>,
 }
 
 #[derive(Debug, Deserialize)]

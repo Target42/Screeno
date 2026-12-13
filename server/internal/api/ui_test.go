@@ -481,6 +481,93 @@ func TestBrowserUploadsImageIntoLoop(t *testing.T) {
 	}
 }
 
+func TestBrowserPlansWeekdaysWindowsAndPeriods(t *testing.T) {
+	t.Parallel()
+	ts, srv := startServer(t)
+	if _, err := srv.BootstrapAdmin(context.Background(), "leitung@example.de", "admin-passwort", "Plattform"); err != nil {
+		t.Fatal(err)
+	}
+	b := newBrowser(t, ts.URL)
+	login := b.get("/", http.StatusOK)
+	_, home := b.submit("/anmelden", login, map[string]string{
+		"email": "leitung@example.de", "password": "admin-passwort",
+	}, http.StatusOK)
+	loc, _ := b.submit("/kunden", home, map[string]string{
+		"name": "Café Nord", "email": "nord@example.de", "password": "kunden-passwort",
+	}, http.StatusOK)
+	base := strings.TrimSuffix(loc.Path, "/geraete")
+	library := b.get(base+"/bilder", http.StatusOK)
+	_, library = b.submitFile(base+"/medien", library, "mittag.png", pngBytes(t, 40, 30), http.StatusOK)
+	id := mediaID(t, library)
+	page := b.get(base+"/schleife", http.StatusOK)
+	if !strings.Contains(page, "Montag") || !strings.Contains(page, "Wie Vortag") || !strings.Contains(page, "Die Schleife ist leer") {
+		t.Fatalf("plan page: %s", page)
+	}
+	planID := hiddenValue(t, page, "plan_id")
+
+	_, page = b.submit(base+"/schleife", page, map[string]string{
+		"op": "mode", "plan_id": planID, "weekday": "0", "mode": "own",
+	}, http.StatusOK)
+	if !strings.Contains(page, `value="own" selected`) || !strings.Contains(page, "Noch kein Bild an diesem Tag.") {
+		t.Fatalf("monday: %s", page)
+	}
+	_, page = b.submit(base+"/schleife", page, map[string]string{
+		"op": "add", "target": "day", "plan_id": planID, "weekday": "0", "media_id": id, "seconds": "9",
+	}, http.StatusOK)
+	if !strings.Contains(page, "mittag.png") || !strings.Contains(page, `value="9"`) {
+		t.Fatalf("day loop: %s", page)
+	}
+	_, rejected := b.submit(base+"/schleife", page, map[string]string{
+		"op": "window", "plan_id": planID, "weekday": "0", "name": "Nacht",
+		"start": "22:00", "end": "06:00", "media_id": id, "seconds": "8",
+	}, http.StatusBadRequest)
+	if !strings.Contains(rejected, "Zeitfenster endet am selben Tag") {
+		t.Fatalf("overnight: %s", rejected)
+	}
+	_, page = b.submit(base+"/schleife", rejected, map[string]string{
+		"op": "window", "plan_id": planID, "weekday": "0", "name": "Mittagstisch",
+		"start": "11:00", "end": "13:00", "media_id": id, "seconds": "8",
+	}, http.StatusOK)
+	if !strings.Contains(page, "Mittagstisch, 11:00") || !strings.Contains(page, "13:00") {
+		t.Fatalf("window: %s", page)
+	}
+	_, page = b.submit(base+"/schleife", page, map[string]string{
+		"op": "window", "plan_id": planID, "weekday": "0", "name": "Schluss",
+		"start": "22:00", "end": "00:00", "media_id": id, "seconds": "4",
+	}, http.StatusOK)
+	if !strings.Contains(page, "Schluss, 22:00") || !strings.Contains(page, "24:00") {
+		t.Fatalf("midnight: %s", page)
+	}
+	_, page = b.submit(base+"/schleife", page, map[string]string{
+		"op": "mode", "plan_id": planID, "weekday": "1", "mode": "previous",
+	}, http.StatusOK)
+	if !strings.Contains(page, `value="previous" selected`) {
+		t.Fatalf("tuesday: %s", page)
+	}
+	_, page = b.submit(base+"/schleife", page, map[string]string{
+		"op": "period", "name": "Advent", "start": "2026-12-01", "end": "2026-12-14",
+	}, http.StatusOK)
+	if !strings.Contains(page, "Advent, 2026-12-01 bis 2026-12-14") || strings.Contains(page, "Noch kein Zeitraum.") {
+		t.Fatalf("period: %s", page)
+	}
+	_, badDate := b.submit(base+"/schleife", page, map[string]string{
+		"op": "period", "name": "Rückwärts", "start": "2026-12-14", "end": "2026-12-01",
+	}, http.StatusBadRequest)
+	if !strings.Contains(badDate, "Datum ist ungültig") {
+		t.Fatalf("dates: %s", badDate)
+	}
+}
+
+func hiddenValue(t *testing.T, body, name string) string {
+	t.Helper()
+	needle := `name="` + name + `" value="`
+	i := strings.Index(body, needle)
+	if i < 0 || len(body) < i+len(needle)+32 {
+		t.Fatalf("%s missing: %s", name, body)
+	}
+	return body[i+len(needle) : i+len(needle)+32]
+}
+
 func mediaID(t *testing.T, body string) string {
 	t.Helper()
 	const needle = `src="/medien/`

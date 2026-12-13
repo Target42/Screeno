@@ -270,8 +270,7 @@ rewrite_cmdline() {
   fi
   line=$(printf '%s' "$line" | sed -E 's/init=[^ ]+//g; s/root=[^ ]+/root=PARTUUID='"$DISK_ID"'-02/')
   local tok
-  local -a toks=(ro vt.global_cursor_default=0 logo.nologo \
-    video=HDMI-A-1:1920x1080@60D video=HDMI-A-2:1920x1080@60D)
+  local -a toks=(ro vt.global_cursor_default=0 logo.nologo)
   if debug_on; then
     toks+=(console=tty1)
   else

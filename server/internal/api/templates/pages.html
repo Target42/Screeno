@@ -177,6 +177,14 @@
     .tools form { margin: 0; display: flex; gap: 0.4rem; align-items: center; }
     .card .tools button { margin-top: 0; }
     input.seconds { width: 4.5rem; }
+    input.clock { width: 5.5rem; }
+    input.date { width: 11rem; }
+    details.day { border-top: 1px solid var(--line); padding: 0.55rem 0; }
+    details.day summary { cursor: pointer; font-weight: 600; }
+    details.day h3 { font-size: 1rem; margin: 0.9rem 0 0.2rem; }
+    form.inline { display: flex; flex-wrap: wrap; gap: 0.55rem 0.8rem; align-items: end; margin-top: 0.7rem; }
+    .card form.inline button, .card details form button { margin-top: 0; }
+    form.inline label { margin: 0; }
     nav.menu { display: flex; flex-wrap: wrap; gap: 0.35rem; margin-top: 0.9rem; }
     nav.menu a {
       color: var(--ink);
@@ -389,8 +397,8 @@
       {{else if eq .Section "bilder"}}
       <section class="card">
         <h2>Bilder</h2>
-        <p class="muted">JPEG oder PNG. Daraus entsteht die Fassung 1920×1080. Ein hochkantes Bild bekommt zusätzlich 1080×1920.</p>
-        <form class="drop" data-drop method="post" action="{{.UploadAction}}" enctype="multipart/form-data">
+        <p class="muted">JPEG oder PNG. Daraus entsteht die Fassung {{.LandW}}×{{.LandH}}. Ein hochkantes Bild bekommt zusätzlich {{.PortW}}×{{.PortH}}. Größere Bilder werden vor dem Hochladen darauf verkleinert.</p>
+        <form class="drop" data-drop method="post" action="{{.UploadAction}}" enctype="multipart/form-data" data-land-w="{{.LandW}}" data-land-h="{{.LandH}}" data-port-w="{{.PortW}}" data-port-h="{{.PortH}}">
           {{template "csrf" .}}
           <label class="drop-target">
             <span>Bilder hierher ziehen oder auswählen</span>
@@ -426,7 +434,99 @@
               if (form.requestSubmit) form.requestSubmit();
               else form.submit();
             });
+            var landW = Number(form.getAttribute("data-land-w")) || 1920;
+            var landH = Number(form.getAttribute("data-land-h")) || 1080;
+            var portW = Number(form.getAttribute("data-port-w")) || 1080;
+            var portH = Number(form.getAttribute("data-port-h")) || 1920;
+            var button = form.querySelector('button[type="submit"]');
+            var buttonLabel = button ? button.textContent : "";
+            if (input) {
+              input.addEventListener("change", function () { delete form.dataset.fitted; });
+            }
+            form.addEventListener("submit", function (e) {
+              if (form.dataset.fitted === "1") return;
+              if (!input || !input.files || !input.files.length) return;
+              if (typeof createImageBitmap !== "function" || typeof DataTransfer !== "function") return;
+              e.preventDefault();
+              if (button) {
+                button.disabled = true;
+                button.textContent = "Wird verkleinert…";
+              }
+              var files = Array.prototype.slice.call(input.files);
+              fitFiles(files, landW, landH, portW, portH).then(function (fitted) {
+                var transfer = new DataTransfer();
+                for (var i = 0; i < fitted.length; i++) transfer.items.add(fitted[i]);
+                input.files = transfer.files;
+                form.dataset.fitted = "1";
+                if (button) {
+                  button.disabled = false;
+                  button.textContent = buttonLabel;
+                }
+                if (form.requestSubmit) form.requestSubmit();
+                else form.submit();
+              }).catch(function () {
+                form.dataset.fitted = "1";
+                if (button) {
+                  button.disabled = false;
+                  button.textContent = buttonLabel;
+                }
+                if (form.requestSubmit) form.requestSubmit();
+                else form.submit();
+              });
+            });
           })();
+          function fitFiles(files, landW, landH, portW, portH) {
+            var out = [];
+            var chain = Promise.resolve();
+            files.forEach(function (file) {
+              chain = chain.then(function () {
+                return fitOne(file, landW, landH, portW, portH).then(function (fitted) {
+                  out.push(fitted);
+                });
+              });
+            });
+            return chain.then(function () { return out; });
+          }
+          function fitOne(file, landW, landH, portW, portH) {
+            var type = fitType(file);
+            if (!type) return Promise.resolve(file);
+            return createImageBitmap(file).then(function (bmp) {
+              var sw = bmp.width;
+              var sh = bmp.height;
+              var scale = fitScale(sw, sh, landW, landH);
+              if (sh > sw) scale = Math.max(scale, fitScale(sw, sh, portW, portH));
+              if (!(scale > 0) || scale >= 0.999) {
+                if (bmp.close) bmp.close();
+                return file;
+              }
+              var nw = Math.max(1, Math.round(sw * scale));
+              var nh = Math.max(1, Math.round(sh * scale));
+              var canvas = document.createElement("canvas");
+              canvas.width = nw;
+              canvas.height = nh;
+              var ctx = canvas.getContext("2d");
+              ctx.imageSmoothingEnabled = true;
+              ctx.imageSmoothingQuality = "high";
+              ctx.drawImage(bmp, 0, 0, nw, nh);
+              if (bmp.close) bmp.close();
+              return new Promise(function (resolve) {
+                canvas.toBlob(function (blob) {
+                  if (!blob) { resolve(file); return; }
+                  var name = file.name || (type === "image/png" ? "bild.png" : "bild.jpg");
+                  resolve(new File([blob], name, { type: type }));
+                }, type, 0.92);
+              });
+            }).catch(function () { return file; });
+          }
+          function fitScale(sw, sh, dw, dh) {
+            if (sw < 1 || sh < 1) return 1;
+            return Math.min(dw / sw, dh / sh);
+          }
+          function fitType(file) {
+            if (file.type === "image/png" || /\.png$/i.test(file.name || "")) return "image/png";
+            if (file.type === "image/jpeg" || /\.jpe?g$/i.test(file.name || "")) return "image/jpeg";
+            return "";
+          }
         </script>
         {{if .Media}}
         <div class="library">
@@ -454,7 +554,7 @@
       {{else if eq .Section "schleife"}}
       <section class="card">
         <h2>Schleife</h2>
-        <p class="muted">Standard-Schleife der Gruppe {{.GroupName}}. Sie läuft, wenn kein Zeitfenster greift. Die Geräte holen sie bei der nächsten Verbindung.</p>
+        <p class="muted">Standard-Schleife der Gruppe {{.GroupName}}. Ein Wochentag ohne eigene Schleife spielt sie. Die Geräte holen den Plan bei der nächsten Verbindung.</p>
         {{if .Loop}}
         {{range .Loop}}
         <div class="spot">
@@ -504,24 +604,71 @@
         <p class="muted">Die Schleife ist leer. Gekoppelte Displays zeigen die Eigenwerbung.</p>
         {{end}}
       </section>
+      <section class="card">
+        <h2>Wochentage</h2>
+        <p class="muted">Ein Tag ohne Angabe spielt die Standard-Schleife. „Wie Vortag“ übernimmt den ganzen vorherigen Tag, samt seiner Uhrzeiten. Eine Uhrzeit ersetzt die Tagesschleife von ihrem Anfang bis vor ihrem Ende und endet am selben Tag.</p>
+        {{range .Schedule.Standing.Days}}
+        {{template "weekday" .}}
+        {{end}}
+      </section>
+      <section class="card">
+        <h2>Zeiträume</h2>
+        <p class="muted">Ein Zeitraum gilt vom ersten bis zum letzten Tag. An diesen Tagen gilt nur dieser Plan. Liegen zwei Zeiträume auf einem Tag, gilt der kürzere. Sind beide gleich lang, gilt der mit dem späteren Anfang.</p>
+        {{range .Schedule.Periods}}
+        <details class="day" open>
+          <summary>{{.Name}}, {{.Start}} bis {{.End}}</summary>
+          <form method="post" action="{{$.LoopAction}}" class="inline">
+            {{template "csrf" $}}
+            <input type="hidden" name="op" value="period-save">
+            <input type="hidden" name="plan_id" value="{{.ID}}">
+            <label>Name <input name="name" maxlength="120" required value="{{.Name}}"></label>
+            <label>Von <input class="date" type="date" name="start" required value="{{.Start}}"></label>
+            <label>Bis <input class="date" type="date" name="end" required value="{{.End}}"></label>
+            <button type="submit">Speichern</button>
+          </form>
+          <h3>Standard-Schleife</h3>
+          {{template "loopEditor" .Editor}}
+          {{range .Days}}
+          {{template "weekday" .}}
+          {{end}}
+          <form method="post" action="{{$.LoopAction}}">
+            {{template "csrf" $}}
+            <input type="hidden" name="op" value="period-delete">
+            <input type="hidden" name="plan_id" value="{{.ID}}">
+            <button class="quiet" type="submit">Zeitraum löschen</button>
+          </form>
+        </details>
+        {{else}}
+        <p class="muted">Noch kein Zeitraum.</p>
+        {{end}}
+        <form method="post" action="{{.LoopAction}}" class="inline">
+          {{template "csrf" .}}
+          <input type="hidden" name="op" value="period">
+          <label>Name <input name="name" maxlength="120" required></label>
+          <label>Von <input class="date" type="date" name="start" required></label>
+          <label>Bis <input class="date" type="date" name="end" required></label>
+          <button type="submit">Zeitraum anlegen</button>
+        </form>
+      </section>
       {{else}}
       <section class="card">
         <h2>Geräte</h2>
         <div class="table-wrap">
           <table>
             <thead>
-              <tr><th>Gerät</th><th>Gruppe</th><th>Ausrichtung</th><th>Stand</th></tr>
+              <tr><th>Gerät</th><th>Gruppe</th><th>Bild</th><th>Ausrichtung</th><th>Stand</th></tr>
             </thead>
             <tbody>
               {{range .Devices}}
               <tr>
                 <td><code>{{.ID}}</code></td>
                 <td>{{if .Group}}{{.Group}}{{else}}—{{end}}</td>
+                <td>{{.Size}}</td>
                 <td>{{.Orientation}}</td>
                 <td>{{.Seen}}</td>
               </tr>
               {{else}}
-              <tr><td colspan="4" class="muted">Noch kein Gerät an diesem Konto.</td></tr>
+              <tr><td colspan="5" class="muted">Noch kein Gerät an diesem Konto.</td></tr>
               {{end}}
             </tbody>
           </table>
@@ -549,4 +696,141 @@
   </div>
 </body>
 </html>
+{{end}}
+{{define "weekday"}}
+<details class="day"{{if .Open}} open{{end}}>
+  <summary>{{.Label}}</summary>
+  <form method="post" action="{{.LoopAction}}" class="inline">
+    {{template "csrf" .}}
+    <input type="hidden" name="op" value="mode">
+    <input type="hidden" name="plan_id" value="{{.PlanID}}">
+    <input type="hidden" name="weekday" value="{{.Weekday}}">
+    <label>Schleife
+      <select name="mode">
+        <option value=""{{if eq .Mode ""}} selected{{end}}>Standard</option>
+        <option value="previous"{{if eq .Mode "previous"}} selected{{end}}>Wie Vortag</option>
+        <option value="own"{{if eq .Mode "own"}} selected{{end}}>Eigene Schleife</option>
+      </select>
+    </label>
+    <button type="submit">Speichern</button>
+  </form>
+  {{if eq .Mode "own"}}
+  {{template "loopEditor" .Editor}}
+  {{range .Windows}}
+  <h3>{{.Name}}, {{.Start}}–{{.End}}</h3>
+  {{template "loopEditor" .Editor}}
+  <form method="post" action="{{$.LoopAction}}">
+    {{template "csrf" $}}
+    <input type="hidden" name="op" value="window-delete">
+    <input type="hidden" name="window_id" value="{{.ID}}">
+    <button class="quiet" type="submit">Uhrzeit löschen</button>
+  </form>
+  {{end}}
+  {{if .Media}}
+  <form method="post" action="{{.LoopAction}}" class="inline">
+    {{template "csrf" .}}
+    <input type="hidden" name="op" value="window">
+    <input type="hidden" name="plan_id" value="{{.PlanID}}">
+    <input type="hidden" name="weekday" value="{{.Weekday}}">
+    <label>Name <input name="name" maxlength="120" required></label>
+    <label>Von <input class="clock" name="start" required placeholder="11:00"></label>
+    <label>Bis <input class="clock" name="end" required placeholder="13:00"></label>
+    <label>Bild
+      <select name="media_id" required>
+        {{range .Media}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
+      </select>
+    </label>
+    <label>Sekunden <input class="seconds" type="number" name="seconds" min="1" max="30" value="10" required></label>
+    <button type="submit">Uhrzeit anlegen</button>
+  </form>
+  {{end}}
+  {{end}}
+</details>
+{{end}}
+{{define "loopEditor"}}
+{{if .Items}}
+{{range .Items}}
+<div class="spot">
+  <img src="{{.Preview}}" alt="{{.Name}}">
+  <div>
+    <p>{{.Name}}</p>
+    <form method="post" action="{{$.Action}}" class="tools">
+      {{template "csrf" $}}
+      <input type="hidden" name="op" value="duration">
+      <input type="hidden" name="target" value="{{$.Target}}">
+      <input type="hidden" name="plan_id" value="{{$.PlanID}}">
+      <input type="hidden" name="weekday" value="{{$.Weekday}}">
+      <input type="hidden" name="window_id" value="{{$.WindowID}}">
+      <input type="hidden" name="index" value="{{.Index}}">
+      <label>Sekunden <input class="seconds" type="number" name="seconds" min="1" max="30" value="{{.Seconds}}" required></label>
+      <button type="submit">Speichern</button>
+    </form>
+    <div class="tools">
+      {{if not .First}}
+      <form method="post" action="{{$.Action}}">
+        {{template "csrf" $}}
+        <input type="hidden" name="op" value="up">
+        <input type="hidden" name="target" value="{{$.Target}}">
+        <input type="hidden" name="plan_id" value="{{$.PlanID}}">
+        <input type="hidden" name="weekday" value="{{$.Weekday}}">
+        <input type="hidden" name="window_id" value="{{$.WindowID}}">
+        <input type="hidden" name="index" value="{{.Index}}">
+        <button class="quiet" type="submit">Nach oben</button>
+      </form>
+      {{end}}
+      {{if not .Last}}
+      <form method="post" action="{{$.Action}}">
+        {{template "csrf" $}}
+        <input type="hidden" name="op" value="down">
+        <input type="hidden" name="target" value="{{$.Target}}">
+        <input type="hidden" name="plan_id" value="{{$.PlanID}}">
+        <input type="hidden" name="weekday" value="{{$.Weekday}}">
+        <input type="hidden" name="window_id" value="{{$.WindowID}}">
+        <input type="hidden" name="index" value="{{.Index}}">
+        <button class="quiet" type="submit">Nach unten</button>
+      </form>
+      {{end}}
+      <form method="post" action="{{$.Action}}">
+        {{template "csrf" $}}
+        <input type="hidden" name="op" value="remove">
+        <input type="hidden" name="target" value="{{$.Target}}">
+        <input type="hidden" name="plan_id" value="{{$.PlanID}}">
+        <input type="hidden" name="weekday" value="{{$.Weekday}}">
+        <input type="hidden" name="window_id" value="{{$.WindowID}}">
+        <input type="hidden" name="index" value="{{.Index}}">
+        <button class="quiet" type="submit">Entfernen</button>
+      </form>
+    </div>
+  </div>
+</div>
+{{end}}
+<form method="post" action="{{.Action}}">
+  {{template "csrf" .}}
+  <input type="hidden" name="op" value="clear">
+  <input type="hidden" name="target" value="{{.Target}}">
+  <input type="hidden" name="plan_id" value="{{.PlanID}}">
+  <input type="hidden" name="weekday" value="{{.Weekday}}">
+  <input type="hidden" name="window_id" value="{{.WindowID}}">
+  <button class="quiet" type="submit">{{.ClearLabel}}</button>
+</form>
+{{else}}
+<p class="muted">{{.Empty}}</p>
+{{end}}
+{{if .Media}}
+<form method="post" action="{{.Action}}" class="inline">
+  {{template "csrf" .}}
+  <input type="hidden" name="op" value="add">
+  <input type="hidden" name="target" value="{{.Target}}">
+  <input type="hidden" name="plan_id" value="{{.PlanID}}">
+  <input type="hidden" name="weekday" value="{{.Weekday}}">
+  <input type="hidden" name="window_id" value="{{.WindowID}}">
+  <label>Bild
+    <select name="media_id" required>
+      {{range .Media}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
+    </select>
+  </label>
+  <label>Sekunden <input class="seconds" type="number" name="seconds" min="1" max="30" value="10" required></label>
+  <button type="submit">Hinzufügen</button>
+</form>
+{{end}}
 {{end}}

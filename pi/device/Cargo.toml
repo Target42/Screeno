@@ -6,6 +6,8 @@ publish = false
 description = "Identität, Kopplungscode und Bildaufbau für Agent und Player"
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+chrono-tz = "0.10"
 data-encoding = "2.6"
 getrandom = "0.2"
 hmac = "0.12"

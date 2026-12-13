@@ -34,7 +34,7 @@ pub fn run(data: &Path, fullscreen: bool) -> Result<(), String> {
         eprintln!("ausgabe fenster");
     }
 
-    let mut show = Show::new();
+    let mut show = Show::new(width as u32, height as u32);
     let mut packed = Vec::new();
     let mut generation = u64::MAX;
     while window.is_open() && !window.is_key_down(Key::Escape) {

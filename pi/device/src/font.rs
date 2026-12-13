@@ -1,4 +1,4 @@
-//! Bitmap 5×7 für den Kopplungscode, das Wort Screeno und die WLAN-Hinweise.
+//! Bitmap 5×7 für den Kopplungscode, das Wort Screeno und die Hinweise auf dem Display.
 //! Eine Zeile ist fünf Bit, das höchste der fünf ist links.
 
 pub fn rows(ch: char) -> Option<[u8; 7]> {
@@ -35,6 +35,9 @@ pub fn rows(ch: char) -> Option<[u8; 7]> {
         ],
         'S' => [
             0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110,
+        ],
+        'V' => [
+            0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b01010, 0b00100,
         ],
         'c' => [
             0b00000, 0b00000, 0b01110, 0b10000, 0b10000, 0b10000, 0b01110,
@@ -73,6 +76,27 @@ pub fn rows(ch: char) -> Option<[u8; 7]> {
         'a' => [
             0b00000, 0b00000, 0b01110, 0b00001, 0b01111, 0b10001, 0b01111,
         ],
+        'b' => [
+            0b10000, 0b10000, 0b11110, 0b10001, 0b10001, 0b10001, 0b01110,
+        ],
+        'd' => [
+            0b00001, 0b00001, 0b01111, 0b10001, 0b10001, 0b10001, 0b01111,
+        ],
+        'h' => [
+            0b10000, 0b10000, 0b10110, 0b11001, 0b10001, 0b10001, 0b10001,
+        ],
+        'i' => [
+            0b00100, 0b00000, 0b01100, 0b00100, 0b00100, 0b00100, 0b01110,
+        ],
+        's' => [
+            0b00000, 0b00000, 0b01111, 0b10000, 0b01110, 0b00001, 0b11110,
+        ],
+        'v' => [
+            0b00000, 0b00000, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100,
+        ],
+        'z' => [
+            0b00000, 0b00000, 0b11111, 0b00010, 0b00100, 0b01000, 0b11111,
+        ],
         'm' => [
             0b00000, 0b00000, 0b11010, 0b10101, 0b10101, 0b10001, 0b10001,
         ],
@@ -101,7 +125,7 @@ mod tests {
 
     #[test]
     fn wlan_notices_fit_on_the_display() {
-        for text in [crate::SETUP_NOTICE, crate::WPS_NOTICE] {
+        for text in [crate::SETUP_NOTICE, crate::WPS_NOTICE, crate::CONNECTING_NOTICE] {
             assert!(
                 text.chars().all(|ch| rows(ch).is_some()),
                 "{text}"

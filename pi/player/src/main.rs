@@ -1,7 +1,7 @@
 //! Player auf dem Gerät.
 //!
 //! Er liest `playback.json` und zeigt die Bilder stumm. Auf dem Pi schreibt er
-//! in den Framebuffer, den der HDMI-Ausgang schon auf 1920×1080 stellt. Auf einem
+//! in den Framebuffer, in der Größe, die der Bildschirm anbietet. Auf einem
 //! Entwicklungsrechner öffnet er ein Fenster.
 
 mod fb;

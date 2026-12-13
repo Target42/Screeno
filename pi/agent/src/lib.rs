@@ -1,11 +1,14 @@
 //! Agent auf dem Gerät.
 //!
 //! Beim ersten Start legt er UUID und Geheimnis an, meldet sich beim Server
-//! und schreibt die Schleife nach `playback.json`. Kommt keine Antwort, bleibt
-//! diese Datei stehen. Der Player spielt damit weiter. Ohne LAN und ohne
-//! gespeichertes WLAN öffnet er das Einrichtungswlan und die lokale Seite.
+//! und schreibt die Schleife nach `playback.json`. Liegen die Bilder, fragt er
+//! alle fünf Minuten erneut. Kommt keine Antwort, bleibt diese Datei stehen.
+//! Der Player spielt damit weiter. Ohne Datei zeigt der Player das Logo.
+//! Mit LAN schreibt der Agent danach „Versuche mich zu verbinden“,
+//! bis der Server antwortet. Ohne LAN und ohne gespeichertes WLAN öffnet er das
+//! Einrichtungswlan und die lokale Seite.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -14,8 +17,13 @@ use std::time::{Duration, Instant, SystemTime};
 
 use screeno_device::{
     atomic_write, clamp_seconds, code, media_stem, next_screen, rotation_of, Clock, Fit, Identity,
-    Kind, Next, Playback, Screen, Slide, SyncBody, DEVICE_FILE, PAIRING_FRESH, PLAYBACK_FILE,
+    Kind, Next, Plan, PlanDay, PlanPeriod, PlanWindow, Playback, Screen, Slide, SyncBody, SyncDay,
+    SyncItem, SyncPeriod, SyncSchedule, CONNECTING_NOTICE, DEVICE_FILE, PAIRING_FRESH, PLAYBACK_FILE,
+    SCREEN_FILE, ScreenSize,
 };
+
+/// Das Logo bleibt kurz stehen, bevor die LAN-Zeile es ablöst.
+const LOGO_HOLD: Duration = Duration::from_secs(2);
 
 mod portal;
 mod wifi;
@@ -27,16 +35,18 @@ pub struct Config {
     pub data: PathBuf,
     pub unpaired_every: Duration,
     pub paired_every: Duration,
+    pub ready_every: Duration,
     pub timeout: Duration,
 }
 
 impl Config {
     pub fn from_env() -> Self {
         Self {
-			server: env_or("SCREENO_SERVER", "http://127.0.0.1:8090"),
+            server: env_or("SCREENO_SERVER", "http://127.0.0.1:8090"),
             data: PathBuf::from(env_or("SCREENO_DATA", "data")),
             unpaired_every: Duration::from_secs(20),
             paired_every: Duration::from_secs(30),
+            ready_every: Duration::from_secs(5 * 60),
             timeout: Duration::from_secs(15),
         }
     }
@@ -48,11 +58,14 @@ pub struct Agent {
     identity: Identity,
     clock: Clock,
     paired: Option<bool>,
+    complete: bool,
     rotation: i32,
     last_fetch: Option<Instant>,
     last_ok: Option<Instant>,
     last_note: String,
     setup: wifi::Setup,
+    boot_logo: bool,
+    started: Instant,
 }
 
 pub fn run() -> Result<(), String> {
@@ -69,6 +82,10 @@ impl Agent {
     pub fn start(cfg: Config) -> Result<Self, String> {
         fs::create_dir_all(&cfg.data).map_err(|e| format!("Datenverzeichnis: {e}"))?;
         let identity = Identity::load_or_create(&cfg.data.join(DEVICE_FILE))?;
+        let boot_logo = Playback::load(&cfg.data.join(PLAYBACK_FILE))
+            .ok()
+            .flatten()
+            .is_none();
         let http = ureq::AgentBuilder::new().timeout(cfg.timeout).build();
         eprintln!("screeno-agent");
         eprintln!("gerät {}", identity.id);
@@ -80,11 +97,14 @@ impl Agent {
             identity,
             clock: Clock::default(),
             paired: None,
+            complete: false,
             rotation: 0,
             last_fetch: None,
             last_ok: None,
             last_note: String::new(),
             setup: wifi::Setup::spawn(),
+            boot_logo,
+            started: Instant::now(),
         })
     }
 
@@ -93,7 +113,9 @@ impl Agent {
         if self.due() {
             self.last_fetch = Some(Instant::now());
             if let Err(err) = self.fetch() {
-                self.show_hint(hint)?;
+                if !self.show_hint(hint)? {
+                    self.show_connecting()?;
+                }
                 return Err(err);
             }
             return Ok(());
@@ -101,8 +123,40 @@ impl Agent {
         if self.show_hint(hint)? {
             return Ok(());
         }
+        self.show_connecting()?;
         self.refresh_code()?;
         Ok(())
+    }
+
+    /// LAN steht, der erste Start hat noch keine Antwort. Die Zeile ersetzt das Logo.
+    fn show_connecting(&mut self) -> Result<(), String> {
+        if !self.boot_logo || self.paired.is_some() {
+            return Ok(());
+        }
+        let ready = self.started.elapsed() >= LOGO_HOLD && self.setup.ethernet();
+        if !ready {
+            if self.showing_connecting() {
+                match fs::remove_file(self.cfg.data.join(PLAYBACK_FILE)) {
+                    Ok(()) => self.note("logo".into()),
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(err.to_string()),
+                }
+            }
+            return Ok(());
+        }
+        self.publish(Playback::notice(self.rotation, CONNECTING_NOTICE), &[])?;
+        self.note("versuche mich zu verbinden".into());
+        Ok(())
+    }
+
+    fn showing_connecting(&self) -> bool {
+        match Playback::load(&self.cfg.data.join(PLAYBACK_FILE)) {
+            Ok(Some(playback)) => match playback.screen {
+                Screen::Notice { text } => text == CONNECTING_NOTICE,
+                _ => false,
+            },
+            _ => false,
+        }
     }
 
     fn show_hint(&mut self, hint: Option<String>) -> Result<bool, String> {
@@ -114,7 +168,10 @@ impl Agent {
     }
 
     pub fn wait(&self) -> Duration {
-        if self.setup.hint().is_some() || self.paired == Some(false) {
+        if self.setup.hint().is_some()
+            || self.paired == Some(false)
+            || (self.boot_logo && self.paired.is_none())
+        {
             return Duration::from_secs(1);
         }
         let every = self.interval();
@@ -134,11 +191,13 @@ impl Agent {
     }
 
     fn interval(&self) -> Duration {
-        if self.paired == Some(true) {
-            self.cfg.paired_every
-        } else {
-            self.cfg.unpaired_every
+        if self.paired == Some(true) && self.complete {
+            return self.cfg.ready_every;
         }
+        if self.paired == Some(true) {
+            return self.cfg.paired_every;
+        }
+        self.cfg.unpaired_every
     }
 
     fn fetch(&mut self) -> Result<(), String> {
@@ -179,6 +238,7 @@ impl Agent {
         self.last_ok = Some(Instant::now());
 
         if !sync.paired {
+            self.complete = false;
             let now = self.clock.now(local).ok_or("Serverzeit fehlt")?;
             let digits = code(&self.identity.secret, now);
             if !sync.pairing_code.is_empty() && sync.pairing_code != digits {
@@ -192,21 +252,32 @@ impl Agent {
             return Ok(());
         }
 
+        if let Some(schedule) = sync.schedule {
+            return self.apply_schedule(&sync.timezone, &sync.loop_source, schedule);
+        }
+
         let mut slides = Vec::new();
+        let mut wanted = 0usize;
+        let mut stored = 0usize;
         for item in &sync.items {
             if media_stem(&item.url).is_none() {
                 eprintln!("medium übersprungen: {}", item.url);
                 continue;
             }
+            wanted += 1;
             match self.ensure_media(&item.url) {
-                Ok(path) => slides.push(Slide {
-                    path,
-                    duration_seconds: clamp_seconds(item.duration_seconds),
-                    fit: Fit::parse(&item.fit),
-                }),
+                Ok(path) => {
+                    stored += 1;
+                    slides.push(Slide {
+                        path,
+                        duration_seconds: clamp_seconds(item.duration_seconds),
+                        fit: Fit::parse(&item.fit),
+                    });
+                }
                 Err(err) => eprintln!("medium {}: {err}", item.url),
             }
         }
+        self.complete = stored == wanted;
 
         let showing_loop = self.showing_loop();
         let playback = match next_screen(true, sync.items.len(), slides.len(), showing_loop) {
@@ -226,6 +297,60 @@ impl Agent {
         };
         let note = match &playback.screen {
             Screen::Loop { items } => format!("gekoppelt, {} bilder{source}", items.len()),
+            _ => format!("gekoppelt, keine schleife{source}"),
+        };
+        self.publish(playback, &keep)?;
+        self.note(note);
+        Ok(())
+    }
+
+    fn apply_schedule(
+        &mut self,
+        timezone: &str,
+        loop_source: &str,
+        schedule: SyncSchedule,
+    ) -> Result<(), String> {
+        let mut paths = HashMap::new();
+        let mut wanted = 0usize;
+        let mut stored = 0usize;
+        for item in schedule_items(&schedule) {
+            if media_stem(&item.url).is_none() {
+                eprintln!("medium übersprungen: {}", item.url);
+                continue;
+            }
+            wanted += 1;
+            if paths.contains_key(&item.url) {
+                stored += 1;
+                continue;
+            }
+            match self.ensure_media(&item.url) {
+                Ok(path) => {
+                    stored += 1;
+                    paths.insert(item.url.clone(), path);
+                }
+                Err(err) => eprintln!("medium {}: {err}", item.url),
+            }
+        }
+        self.complete = stored == wanted;
+        let showing_loop = self.showing_loop();
+        let plan = plan_from(timezone, &schedule, &paths);
+        let playback = match next_screen(true, wanted, stored, showing_loop) {
+            Next::Keep => {
+                self.note("bilder fehlen, letzter stand bleibt".into());
+                return Ok(());
+            }
+            Next::Replace(Kind::Code) => return Ok(()),
+            Next::Replace(Kind::Brand) => Playback::brand(self.rotation),
+            Next::Replace(Kind::Slides) => Playback::plan(self.rotation, plan),
+        };
+        let keep = media_names(&playback);
+        let source = if loop_source.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", loop_source)
+        };
+        let note = match &playback.screen {
+            Screen::Plan { plan } => format!("gekoppelt, plan{source}, {} bilder", count_slides(plan)),
             _ => format!("gekoppelt, keine schleife{source}"),
         };
         self.publish(playback, &keep)?;
@@ -262,7 +387,9 @@ impl Agent {
 
     fn showing_loop(&self) -> bool {
         match Playback::load(&self.cfg.data.join(PLAYBACK_FILE)) {
-            Ok(Some(playback)) => matches!(playback.screen, Screen::Loop { .. }),
+            Ok(Some(playback)) => {
+                matches!(playback.screen, Screen::Loop { .. } | Screen::Plan { .. })
+            }
             Ok(None) => false,
             Err(err) => {
                 eprintln!("wiedergabe: {err}");
@@ -335,17 +462,34 @@ impl Agent {
     }
 
     fn authed(&self, request: ureq::Request) -> ureq::Request {
-        request
+        let request = request
             .set("User-Agent", "screeno-agent")
             .set("X-Device-Id", &self.identity.id)
-            .set("X-Device-Secret", &self.identity.secret_b32)
+            .set("X-Device-Secret", &self.identity.secret_b32);
+        let Some(size) = self.screen() else {
+            return request;
+        };
+        request
+            .set("X-Screen-Width", &size.width.to_string())
+            .set("X-Screen-Height", &size.height.to_string())
     }
 
     fn hello_body(&self) -> serde_json::Value {
-        serde_json::json!({
+        let mut body = serde_json::json!({
             "id": self.identity.id,
             "secret": self.identity.secret_b32,
-        })
+        });
+        if let Some(size) = self.screen() {
+            body["width"] = serde_json::json!(size.width);
+            body["height"] = serde_json::json!(size.height);
+        }
+        body
+    }
+
+    fn screen(&self) -> Option<ScreenSize> {
+        ScreenSize::load(&self.cfg.data.join(SCREEN_FILE))
+            .ok()
+            .flatten()
     }
 
     fn url(&self, path: &str) -> String {
@@ -416,8 +560,114 @@ fn sniff(content_type: &str, bytes: &[u8]) -> Result<&'static str, String> {
 fn media_names(playback: &Playback) -> Vec<String> {
     match &playback.screen {
         Screen::Loop { items } => items.iter().map(|item| item.path.clone()).collect(),
+        Screen::Plan { plan } => plan_paths(plan),
         _ => Vec::new(),
     }
+}
+
+fn plan_paths(plan: &Plan) -> Vec<String> {
+    let mut out = Vec::new();
+    push_slides(&mut out, &plan.standard);
+    push_days(&mut out, &plan.days);
+    for period in &plan.periods {
+        push_slides(&mut out, &period.standard);
+        push_days(&mut out, &period.days);
+    }
+    out
+}
+
+fn push_days(out: &mut Vec<String>, days: &[PlanDay]) {
+    for day in days {
+        push_slides(out, &day.items);
+        for window in &day.windows {
+            push_slides(out, &window.items);
+        }
+    }
+}
+
+fn push_slides(out: &mut Vec<String>, items: &[Slide]) {
+    out.extend(items.iter().map(|item| item.path.clone()));
+}
+
+fn count_slides(plan: &Plan) -> usize {
+    plan_paths(plan).len()
+}
+
+fn schedule_items(schedule: &SyncSchedule) -> Vec<&SyncItem> {
+    let mut out = Vec::new();
+    out.extend(schedule.standard.iter());
+    push_sync_days(&mut out, &schedule.days);
+    for period in &schedule.periods {
+        out.extend(period.standard.iter());
+        push_sync_days(&mut out, &period.days);
+    }
+    out
+}
+
+fn push_sync_days<'a>(out: &mut Vec<&'a SyncItem>, days: &'a [SyncDay]) {
+    for day in days {
+        out.extend(day.items.iter());
+        for window in &day.windows {
+            out.extend(window.items.iter());
+        }
+    }
+}
+
+fn plan_from(timezone: &str, schedule: &SyncSchedule, paths: &HashMap<String, String>) -> Plan {
+    Plan {
+        timezone: timezone.to_string(),
+        standard: slides_of(&schedule.standard, paths),
+        days: schedule
+            .days
+            .iter()
+            .map(|day| day_from(day, paths))
+            .collect(),
+        periods: schedule
+            .periods
+            .iter()
+            .map(|period| period_from(period, paths))
+            .collect(),
+    }
+}
+
+fn period_from(period: &SyncPeriod, paths: &HashMap<String, String>) -> PlanPeriod {
+    PlanPeriod {
+        id: period.id.clone(),
+        start: period.start.clone(),
+        end: period.end.clone(),
+        standard: slides_of(&period.standard, paths),
+        days: period.days.iter().map(|day| day_from(day, paths)).collect(),
+    }
+}
+
+fn day_from(day: &SyncDay, paths: &HashMap<String, String>) -> PlanDay {
+    PlanDay {
+        weekday: day.weekday.clone(),
+        items: slides_of(&day.items, paths),
+        windows: day
+            .windows
+            .iter()
+            .map(|window| PlanWindow {
+                id: window.id.clone(),
+                start: window.start.clone(),
+                end: window.end.clone(),
+                items: slides_of(&window.items, paths),
+            })
+            .collect(),
+    }
+}
+
+fn slides_of(items: &[SyncItem], paths: &HashMap<String, String>) -> Vec<Slide> {
+    items
+        .iter()
+        .filter_map(|item| {
+            paths.get(&item.url).map(|path| Slide {
+                path: path.clone(),
+                duration_seconds: clamp_seconds(item.duration_seconds),
+                fit: Fit::parse(&item.fit),
+            })
+        })
+        .collect()
 }
 
 fn cleanup_media(data: &Path, keep: &[String]) {

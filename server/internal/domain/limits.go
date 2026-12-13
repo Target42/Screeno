@@ -5,13 +5,14 @@ package domain
 import "time"
 
 const (
-	// Quer ist die Fassung, die jedes Bild bekommt.
+	// Quer und Hochkant gelten, solange kein Display eine Größe gemeldet hat.
 	LandscapeWidth  = 1920
 	LandscapeHeight = 1080
+	PortraitWidth   = 1080
+	PortraitHeight  = 1920
 
-	// Hochkant entsteht nur aus einer hochkantigen Vorlage.
-	PortraitWidth  = 1080
-	PortraitHeight = 1920
+	// MaxRenditionEdge ist die längste Kante, die der Player noch decodiert.
+	MaxRenditionEdge = 4096
 
 	// DefaultSpotSeconds ist die Anzeigedauer eines Bildes, wenn der Plan keine nennt.
 	DefaultSpotSeconds = 10
@@ -26,8 +27,11 @@ const (
 	// MaxLoopItems begrenzt eine Schleife.
 	MaxLoopItems = 500
 
-	// MaxWindows begrenzt die Zeitfenster einer Gruppe.
+	// MaxWindows begrenzt die Uhrzeiten eines Plans.
 	MaxWindows = 48
+
+	// MaxPeriods begrenzt die Zeiträume einer Gruppe.
+	MaxPeriods = 24
 
 	// DefaultTimezone gilt, bis der Standort des Displays eine andere Zone schickt.
 	DefaultTimezone = "Europe/Berlin"

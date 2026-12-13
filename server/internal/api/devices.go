@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,6 +20,8 @@ func (s *Server) hello(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		ID     string `json:"id"`
 		Secret string `json:"secret"`
+		Width  int    `json:"width"`
+		Height int    `json:"height"`
 	}
 	if !decodeJSON(w, r, &body) {
 		return
@@ -42,12 +45,23 @@ func (s *Server) hello(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
+	dev, err = s.noteScreen(r, dev, body.Width, body.Height)
+	if err != nil {
+		internal(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, s.deviceState(dev))
 }
 
 func (s *Server) sync(w http.ResponseWriter, r *http.Request) {
 	dev, ok := s.authenticateDevice(w, r)
 	if !ok {
+		return
+	}
+	var err error
+	dev, err = s.noteScreen(r, dev, 0, 0)
+	if err != nil {
+		internal(w, err)
 		return
 	}
 	if dev.AccountID == "" {
@@ -57,12 +71,10 @@ func (s *Server) sync(w http.ResponseWriter, r *http.Request) {
 	state := s.deviceState(dev)
 	orient, loc := playbackOf(dev)
 	state["timezone"] = loc.String()
-	items, err := s.activeLoop(r, dev.AccountID, dev.GroupID, orient, loc, state)
-	if err != nil {
+	if err := s.activeLoop(r, dev.AccountID, dev.GroupID, orient, loc, state); err != nil {
 		internal(w, err)
 		return
 	}
-	state["loop"] = items
 	writeJSON(w, http.StatusOK, state)
 }
 
@@ -80,41 +92,22 @@ func playbackOf(dev store.Device) (string, *time.Location) {
 	return orient, loc
 }
 
-func (s *Server) activeLoop(r *http.Request, accountID, groupID, orientation string, loc *time.Location, state map[string]any) ([]itemJSON, error) {
-	windows, err := s.store.Windows(r.Context(), accountID, groupID)
+func (s *Server) activeLoop(r *http.Request, accountID, groupID, orientation string, loc *time.Location, state map[string]any) error {
+	sch, err := s.store.Schedule(r.Context(), accountID, groupID)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	sched := make([]schedule.Window, len(windows))
-	for i, w := range windows {
-		sched[i] = schedule.Window{
-			ID:          w.ID,
-			Weekdays:    uint8(w.Weekdays & 0x7f),
-			StartMinute: w.StartMinute,
-			EndMinute:   w.EndMinute,
-		}
+	now := playingNow(sch, s.now(), loc)
+	state["loop_source"] = now.source
+	state["loop"] = rowsToPlayback(now.rows, orientation)
+	state["schedule"] = playbackSchedule(sch, orientation)
+	if now.windowID != "" {
+		state["window_id"] = now.windowID
 	}
-	if id, ok := schedule.Active(sched, s.now(), loc); ok {
-		for _, w := range windows {
-			if w.ID != id {
-				continue
-			}
-			rows, err := s.store.LoopForWindow(r.Context(), id)
-			if err != nil {
-				return nil, err
-			}
-			state["loop_source"] = "window"
-			state["window_id"] = w.ID
-			state["window_name"] = w.Name
-			return rowsToPlayback(rows, orientation), nil
-		}
+	if now.periodID != "" {
+		state["period_id"] = now.periodID
 	}
-	rows, err := s.store.Loop(r.Context(), groupID)
-	if err != nil {
-		return nil, err
-	}
-	state["loop_source"] = "standard"
-	return rowsToPlayback(rows, orientation), nil
+	return nil
 }
 
 func (s *Server) pair(w http.ResponseWriter, r *http.Request) {
@@ -292,6 +285,7 @@ func (s *Server) deviceState(dev store.Device) map[string]any {
 	if edge != "" {
 		state["bottom_edge"] = edge
 	}
+	putScreen(state, dev)
 	if dev.Place.Set {
 		state["location"] = placeJSON(dev.Place)
 	}
@@ -336,7 +330,40 @@ func sDeviceState(dev store.Device) map[string]any {
 	if edge != "" {
 		item["bottom_edge"] = edge
 	}
+	putScreen(item, dev)
 	return item
+}
+
+func putScreen(item map[string]any, dev store.Device) {
+	if dev.ScreenWidth > 0 && dev.ScreenHeight > 0 {
+		item["screen_width"] = dev.ScreenWidth
+		item["screen_height"] = dev.ScreenHeight
+	}
+}
+
+// noteScreen speichert eine mitgeschickte Bildgröße. Fehlt sie, bleibt der letzte Wert.
+func (s *Server) noteScreen(r *http.Request, dev store.Device, width, height int) (store.Device, error) {
+	w, h, ok := display.ScreenPixels(width, height)
+	if !ok {
+		parsedW, errW := strconv.Atoi(strings.TrimSpace(r.Header.Get("X-Screen-Width")))
+		parsedH, errH := strconv.Atoi(strings.TrimSpace(r.Header.Get("X-Screen-Height")))
+		if errW != nil || errH != nil {
+			return dev, nil
+		}
+		w, h, ok = display.ScreenPixels(parsedW, parsedH)
+		if !ok {
+			return dev, nil
+		}
+	}
+	if dev.ScreenWidth == w && dev.ScreenHeight == h {
+		return dev, nil
+	}
+	if err := s.store.SetScreenSize(r.Context(), dev.ID, w, h); err != nil {
+		return dev, err
+	}
+	dev.ScreenWidth = w
+	dev.ScreenHeight = h
+	return dev, nil
 }
 
 func suggestionFor(account place.Place, groups []store.Group, groupID string) place.Place {

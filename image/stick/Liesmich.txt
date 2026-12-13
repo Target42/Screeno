@@ -1,3 +1,5 @@
 Diese Dateien auf den USB-Stick kopieren.
 Sie liegen direkt auf dem Stick, nicht in einem Ordner.
 Der Stick ist mit FAT32 formatiert.
+Zum Beschreiben den Stick einstecken und ohne SD-Karte starten.
+Der Bildschirm fordert auf, eine Karte einzulegen.

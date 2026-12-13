@@ -16,10 +16,16 @@
 //	PUT    /v1/groups/{id}/loop
 //	PUT    /v1/groups/{id}/location
 //	DELETE /v1/groups/{id}/location
-//	GET    /v1/groups/{id}/windows
-//	POST   /v1/groups/{id}/windows
+//	GET    /v1/groups/{id}/schedule
+//	PUT    /v1/groups/{id}/days/{weekday}
+//	POST   /v1/groups/{id}/days/{weekday}/windows
 //	PUT    /v1/groups/{id}/windows/{windowID}
 //	DELETE /v1/groups/{id}/windows/{windowID}
+//	POST   /v1/groups/{id}/periods
+//	PUT    /v1/groups/{id}/periods/{periodID}
+//	DELETE /v1/groups/{id}/periods/{periodID}
+//	PUT    /v1/groups/{id}/periods/{periodID}/days/{weekday}
+//	POST   /v1/groups/{id}/periods/{periodID}/days/{weekday}/windows
 //	POST   /v1/media
 //	GET    /v1/media
 //	GET    /v1/media/{id}/landscape
@@ -116,10 +122,16 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /v1/groups/{id}/loop", s.putLoop)
 	mux.HandleFunc("PUT /v1/groups/{id}/location", s.putGroupPlace)
 	mux.HandleFunc("DELETE /v1/groups/{id}/location", s.deleteGroupPlace)
-	mux.HandleFunc("GET /v1/groups/{id}/windows", s.listWindows)
-	mux.HandleFunc("POST /v1/groups/{id}/windows", s.createWindow)
+	mux.HandleFunc("GET /v1/groups/{id}/schedule", s.getSchedule)
+	mux.HandleFunc("PUT /v1/groups/{id}/days/{weekday}", s.putDay)
+	mux.HandleFunc("POST /v1/groups/{id}/days/{weekday}/windows", s.createDayWindow)
 	mux.HandleFunc("PUT /v1/groups/{id}/windows/{windowID}", s.updateWindow)
 	mux.HandleFunc("DELETE /v1/groups/{id}/windows/{windowID}", s.deleteWindow)
+	mux.HandleFunc("POST /v1/groups/{id}/periods", s.createPeriod)
+	mux.HandleFunc("PUT /v1/groups/{id}/periods/{periodID}", s.updatePeriod)
+	mux.HandleFunc("DELETE /v1/groups/{id}/periods/{periodID}", s.deletePeriod)
+	mux.HandleFunc("PUT /v1/groups/{id}/periods/{periodID}/days/{weekday}", s.putPeriodDay)
+	mux.HandleFunc("POST /v1/groups/{id}/periods/{periodID}/days/{weekday}/windows", s.createPeriodWindow)
 	mux.HandleFunc("POST /v1/media", s.upload)
 	mux.HandleFunc("GET /v1/media", s.listMedia)
 	mux.HandleFunc("GET /v1/media/{id}/landscape", s.mediaFile("landscape"))

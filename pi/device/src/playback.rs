@@ -4,7 +4,10 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
+use std::time::SystemTime;
 
+use chrono::{DateTime, Datelike, NaiveDate, TimeZone, Timelike, Utc};
+use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 
 use crate::frame::Fit;
@@ -16,6 +19,8 @@ pub const PLAYBACK_FILE: &str = "playback.json";
 pub const SETUP_NOTICE: &str = "WLAN Screeno";
 /// Kurzer WPS-Hinweis. Die Seite sagt dazu die zwei Minuten und die Taste am Router.
 pub const WPS_NOTICE: &str = "WPS am Router";
+/// Steht, solange LAN da ist und der Server noch nicht geantwortet hat.
+pub const CONNECTING_NOTICE: &str = "Versuche mich zu verbinden";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Playback {
@@ -31,6 +36,7 @@ pub enum Screen {
     Brand,
     Notice { text: String },
     Loop { items: Vec<Slide> },
+    Plan { plan: Plan },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,6 +46,57 @@ pub struct Slide {
     pub duration_seconds: u32,
     #[serde(default)]
     pub fit: Fit,
+}
+
+/// Aufgelöster Wochenplan. „Wie Vortag“ ist schon eingesetzt.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Plan {
+    #[serde(default)]
+    pub timezone: String,
+    #[serde(default, rename = "loop")]
+    pub standard: Vec<Slide>,
+    #[serde(default)]
+    pub days: Vec<PlanDay>,
+    #[serde(default)]
+    pub periods: Vec<PlanPeriod>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanDay {
+    pub weekday: String,
+    #[serde(default, rename = "loop")]
+    pub items: Vec<Slide>,
+    #[serde(default)]
+    pub windows: Vec<PlanWindow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanWindow {
+    #[serde(default)]
+    pub id: String,
+    pub start: String,
+    pub end: String,
+    #[serde(default, rename = "loop")]
+    pub items: Vec<Slide>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanPeriod {
+    #[serde(default)]
+    pub id: String,
+    pub start: String,
+    pub end: String,
+    #[serde(default, rename = "loop")]
+    pub standard: Vec<Slide>,
+    #[serde(default)]
+    pub days: Vec<PlanDay>,
+}
+
+/// Die Schleife, die zu diesem Zeitpunkt gilt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Active<'a> {
+    pub key: String,
+    pub items: &'a [Slide],
 }
 
 impl Playback {
@@ -80,6 +137,13 @@ impl Playback {
         }
     }
 
+    pub fn plan(rotation: i32, plan: Plan) -> Self {
+        Self {
+            rotation_degrees: rotation,
+            screen: Screen::Plan { plan },
+        }
+    }
+
     pub fn load(path: &Path) -> Result<Option<Self>, String> {
         let bytes = match fs::read(path) {
             Ok(bytes) => bytes,
@@ -104,6 +168,121 @@ impl Playback {
         atomic_write(path, &bytes).map_err(|e| e.to_string())?;
         Ok(true)
     }
+}
+
+/// `active_at` wählt die Schleife nach der Geräteuhr in der Zeitzone des Plans.
+/// Ein Zeitraum gilt vollständig. Liegen zwei übereinander, gewinnt der kürzere,
+/// bei gleicher Länge der mit dem späteren Anfang.
+pub fn active_at(plan: &Plan, now: SystemTime) -> Active<'_> {
+    let utc = DateTime::<Utc>::from(now);
+    let local = zone(&plan.timezone).from_utc_datetime(&utc.naive_utc());
+    let date = local.date_naive();
+    let minute = local.hour() * 60 + local.minute();
+    let weekday = weekday_name(local.weekday());
+    if let Some(period) = pick_period(&plan.periods, date) {
+        let key = format!("period:{}", period.id);
+        return slides_of(&key, &period.standard, &period.days, weekday, minute);
+    }
+    slides_of("week", &plan.standard, &plan.days, weekday, minute)
+}
+
+fn slides_of<'a>(
+    scope: &str,
+    standard: &'a [Slide],
+    days: &'a [PlanDay],
+    weekday: &str,
+    minute: u32,
+) -> Active<'a> {
+    let Some(day) = days.iter().find(|day| day.weekday == weekday) else {
+        return Active {
+            key: format!("{scope}:standard"),
+            items: standard,
+        };
+    };
+    for window in &day.windows {
+        let Some(start) = clock(&window.start) else {
+            continue;
+        };
+        let Some(end) = clock(&window.end) else {
+            continue;
+        };
+        if minute >= start && minute < end {
+            return Active {
+                key: format!("{scope}:{weekday}:{}", window.id),
+                items: &window.items,
+            };
+        }
+    }
+    Active {
+        key: format!("{scope}:{weekday}"),
+        items: &day.items,
+    }
+}
+
+fn pick_period(periods: &[PlanPeriod], date: NaiveDate) -> Option<&PlanPeriod> {
+    let mut best: Option<&PlanPeriod> = None;
+    for period in periods {
+        let (Some(start), Some(end)) = (date_of(&period.start), date_of(&period.end)) else {
+            continue;
+        };
+        if date < start || date > end {
+            continue;
+        }
+        best = Some(match best {
+            None => period,
+            Some(current) if period_before(period, current, start, end) => period,
+            Some(current) => current,
+        });
+    }
+    best
+}
+
+fn period_before(next: &PlanPeriod, current: &PlanPeriod, next_start: NaiveDate, next_end: NaiveDate) -> bool {
+    let Some(cur_start) = date_of(&current.start) else {
+        return true;
+    };
+    let Some(cur_end) = date_of(&current.end) else {
+        return true;
+    };
+    let next_len = next_end.signed_duration_since(next_start).num_days();
+    let cur_len = cur_end.signed_duration_since(cur_start).num_days();
+    if next_len != cur_len {
+        return next_len < cur_len;
+    }
+    if next_start != cur_start {
+        return next_start > cur_start;
+    }
+    next.id < current.id
+}
+
+fn zone(name: &str) -> Tz {
+    name.parse().unwrap_or(chrono_tz::Europe::Berlin)
+}
+
+fn weekday_name(day: chrono::Weekday) -> &'static str {
+    match day {
+        chrono::Weekday::Mon => "mon",
+        chrono::Weekday::Tue => "tue",
+        chrono::Weekday::Wed => "wed",
+        chrono::Weekday::Thu => "thu",
+        chrono::Weekday::Fri => "fri",
+        chrono::Weekday::Sat => "sat",
+        chrono::Weekday::Sun => "sun",
+    }
+}
+
+fn clock(value: &str) -> Option<u32> {
+    let (hour, minute) = value.split_once(':')?;
+    let hour: u32 = hour.parse().ok()?;
+    let minute: u32 = minute.parse().ok()?;
+    if hour > 24 || minute > 59 || (hour == 24 && minute != 0) {
+        return None;
+    }
+    Some(hour * 60 + minute)
+}
+
+fn date_of(value: &str) -> Option<NaiveDate> {
+    NaiveDate::parse_from_str(value, "%Y-%m-%d").ok()
 }
 
 /// Eine fehlende Dauer ist die Voreinstellung von zehn Sekunden. Länger als die
@@ -168,6 +347,71 @@ mod tests {
         assert!(Playback::store(&path, &second).unwrap());
         assert_eq!(Playback::load(&path).unwrap().unwrap(), second);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_window_and_the_shorter_period_win() {
+        let lunch = vec![slide("lunch")];
+        let day = vec![slide("day")];
+        let plan = Plan {
+            timezone: "Europe/Berlin".into(),
+            standard: vec![slide("standard")],
+            days: vec![PlanDay {
+                weekday: "wed".into(),
+                items: day,
+                windows: vec![PlanWindow {
+                    id: "mittag".into(),
+                    start: "11:00".into(),
+                    end: "13:00".into(),
+                    items: lunch,
+                }],
+            }],
+            periods: vec![
+                PlanPeriod {
+                    id: "advent".into(),
+                    start: "2026-12-01".into(),
+                    end: "2026-12-24".into(),
+                    standard: vec![slide("advent")],
+                    days: vec![],
+                },
+                PlanPeriod {
+                    id: "nikolaus".into(),
+                    start: "2026-12-06".into(),
+                    end: "2026-12-06".into(),
+                    standard: vec![slide("nikolaus")],
+                    days: vec![],
+                },
+                PlanPeriod {
+                    id: "markt".into(),
+                    start: "2026-12-10".into(),
+                    end: "2026-12-23".into(),
+                    standard: vec![slide("markt")],
+                    days: vec![],
+                },
+            ],
+        };
+        assert_eq!(active_at(&plan, berlin(2026, 11, 25, 12, 30)).key, "week:wed:mittag");
+        assert_eq!(active_at(&plan, berlin(2026, 11, 25, 13, 0)).items[0].path, "day");
+        assert_eq!(active_at(&plan, berlin(2026, 11, 24, 12, 0)).items[0].path, "standard");
+        assert_eq!(active_at(&plan, berlin(2026, 12, 6, 8, 0)).items[0].path, "nikolaus");
+        assert_eq!(active_at(&plan, berlin(2026, 12, 12, 8, 0)).items[0].path, "markt");
+        assert_eq!(active_at(&plan, berlin(2026, 12, 3, 8, 0)).items[0].path, "advent");
+    }
+
+    fn slide(path: &str) -> Slide {
+        Slide {
+            path: path.into(),
+            duration_seconds: 10,
+            fit: Fit::Exact,
+        }
+    }
+
+    fn berlin(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> SystemTime {
+        chrono_tz::Europe::Berlin
+            .with_ymd_and_hms(year, month, day, hour, minute, 0)
+            .unwrap()
+            .with_timezone(&chrono::Utc)
+            .into()
     }
 
     #[test]

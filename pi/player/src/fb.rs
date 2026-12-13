@@ -1,5 +1,5 @@
-//! Framebuffer des Pi. Der HDMI-Ausgang ist bereits 1920×1080. Wir ändern den Modus
-//! nicht, sondern schreiben die Pixel in den laufenden Puffer.
+//! Framebuffer des Pi. Die Auflösung lässt der Bildschirm. Wir ändern den Modus
+//! nicht, sondern schreiben die Pixel in den laufenden Puffer und merken uns die Größe.
 
 use std::path::Path;
 
@@ -23,7 +23,7 @@ mod linux {
     use std::thread;
     use std::time::{Duration, Instant};
 
-    use screeno_device::Rgba;
+    use screeno_device::{Rgba, ScreenSize, SCREEN_FILE};
 
     use super::{FbFix, FbVar, FBIOGET_FSCREENINFO, FBIOGET_VSCREENINFO};
     use crate::show::Show;
@@ -34,7 +34,12 @@ mod linux {
             "ausgabe framebuffer {}x{} {}bpp",
             fb.width, fb.height, fb.bits
         );
-        let mut show = Show::new();
+        if let Some(size) = ScreenSize::new(fb.width, fb.height) {
+            if let Err(err) = ScreenSize::store(&data.join(SCREEN_FILE), size) {
+                eprintln!("bildschirm: {err}");
+            }
+        }
+        let mut show = Show::new(fb.width, fb.height);
         let mut generation = u64::MAX;
         loop {
             show.update(data, Instant::now());

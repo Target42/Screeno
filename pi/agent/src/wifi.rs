@@ -27,18 +27,21 @@ const WPA_PID: &str = "/run/screeno/wpa.pid";
 
 pub struct Setup {
     hint: Arc<Mutex<Option<String>>>,
+    ethernet: Arc<Mutex<bool>>,
 }
 
 impl Setup {
     pub fn spawn() -> Self {
         let hint = Arc::new(Mutex::new(None));
+        let ethernet = Arc::new(Mutex::new(false));
         if enabled() {
             let hint = Arc::clone(&hint);
+            let ethernet = Arc::clone(&ethernet);
             let _ = thread::Builder::new()
                 .name("wlan".into())
-                .spawn(move || run_hub(hint));
+                .spawn(move || run_hub(hint, ethernet));
         }
-        Self { hint }
+        Self { hint, ethernet }
     }
 
     pub fn hint(&self) -> Option<String> {
@@ -46,6 +49,13 @@ impl Setup {
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .clone()
+    }
+
+    pub fn ethernet(&self) -> bool {
+        *self
+            .ethernet
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
     }
 }
 
@@ -101,6 +111,7 @@ struct Hub<R: Radio> {
     last_scan: Option<Instant>,
     hold_saved: bool,
     logged: bool,
+    ethernet: bool,
 }
 
 enum Phase {
@@ -120,6 +131,7 @@ impl<R: Radio> Hub<R> {
             last_scan: None,
             hold_saved: false,
             logged: false,
+            ethernet: false,
         }
     }
 
@@ -139,6 +151,7 @@ impl<R: Radio> Hub<R> {
         let status = match self.radio.status() {
             Ok(status) => status,
             Err(err) => {
+                self.ethernet = false;
                 if !self.logged {
                     eprintln!("wlan: {err}");
                     self.logged = true;
@@ -147,6 +160,7 @@ impl<R: Radio> Hub<R> {
             }
         };
         self.logged = false;
+        self.ethernet = status.ethernet;
 
         if status.ethernet || status.customer_wifi {
             if matches!(self.phase, Phase::Wps { .. }) {
@@ -312,7 +326,7 @@ impl<R: Radio> Hub<R> {
     }
 }
 
-fn run_hub(hint: Arc<Mutex<Option<String>>>) {
+fn run_hub(hint: Arc<Mutex<Option<String>>>, ethernet: Arc<Mutex<bool>>) {
     let mut hub = Hub::new(LinuxRadio::new());
     let view = Arc::new(Mutex::new(View::default()));
     let actions = Arc::new(Mutex::new(Vec::new()));
@@ -324,6 +338,7 @@ fn run_hub(hint: Arc<Mutex<Option<String>>>) {
         };
         let text = hub.step(Instant::now(), &pending);
         *hint.lock().unwrap_or_else(|err| err.into_inner()) = text;
+        *ethernet.lock().unwrap_or_else(|err| err.into_inner()) = hub.ethernet;
         *view.lock().unwrap_or_else(|err| err.into_inner()) = hub.view();
         if hub.serve() {
             if server.is_none() {

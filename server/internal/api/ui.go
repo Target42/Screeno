@@ -8,6 +8,7 @@ import (
 	"html/template"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -65,10 +66,15 @@ type page struct {
 	MenuBase       string
 	Section        string
 	UploadAction   string
+	LandW          int
+	LandH          int
+	PortW          int
+	PortH          int
 	LoopAction     string
 	GroupName      string
 	Media          []mediaCard
 	Loop           []loopCard
+	Schedule       scheduleView
 }
 
 type customerRow struct {
@@ -81,6 +87,7 @@ type deviceRow struct {
 	ID          string
 	Group       string
 	Orientation string
+	Size        string
 	Seen        string
 }
 
@@ -399,6 +406,11 @@ func (s *Server) showDevices(w http.ResponseWriter, r *http.Request, owner store
 		s.fail(w, r, err)
 		return
 	}
+	landW, landH, portW, portH, err := s.framesFor(r.Context(), owner.ID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	action := "/koppeln"
 	adsAction := "/werbung"
 	menu := ""
@@ -426,10 +438,15 @@ func (s *Server) showDevices(w http.ResponseWriter, r *http.Request, owner store
 		MenuBase:       menu,
 		Section:        accountSection(r.URL.Path),
 		UploadAction:   play.UploadAction,
+		LandW:          landW,
+		LandH:          landH,
+		PortW:          portW,
+		PortH:          portH,
 		LoopAction:     play.LoopAction,
 		GroupName:      play.GroupName,
 		Media:          play.Media,
 		Loop:           play.Loop,
+		Schedule:       play.Schedule,
 	})
 }
 
@@ -464,6 +481,7 @@ func (s *Server) deviceRows(r *http.Request, accountID string) ([]deviceRow, err
 			ID:          dev.ID,
 			Group:       names[dev.GroupID],
 			Orientation: orientationLabel(dev),
+			Size:        screenLabel(dev),
 			Seen:        s.seenLabel(dev.LastSeen),
 		})
 	}
@@ -476,6 +494,13 @@ func (s *Server) seenLabel(t time.Time) string {
 		return "gerade erreichbar"
 	}
 	return "zuletzt " + t.In(schedule.Berlin()).Format("02.01.2006 15:04")
+}
+
+func screenLabel(dev store.Device) string {
+	if dev.ScreenWidth <= 0 || dev.ScreenHeight <= 0 {
+		return "—"
+	}
+	return strconv.Itoa(dev.ScreenWidth) + "×" + strconv.Itoa(dev.ScreenHeight)
 }
 
 func orientationLabel(dev store.Device) string {
@@ -500,6 +525,7 @@ func (s *Server) acceptForm(w http.ResponseWriter, r *http.Request) bool {
 
 func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, p page) {
 	p.CSRF = s.ensureCSRF(w, r)
+	p.Schedule.stamp(p.CSRF)
 	if acc, err := s.currentAccount(r); err == nil {
 		p.Who = acc.Name
 		p.IsAdmin = acc.Role == store.RoleAdmin

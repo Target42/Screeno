@@ -7,19 +7,30 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use screeno_device::{
-    compose_image, compose_text, decode_image, Fit, Playback, Rgba, Screen, Slide, FRAME_H,
-    FRAME_W, PLAYBACK_FILE,
+    active_at, compose_image, compose_text, decode_image, Fit, Playback, Rgba, Screen, Slide,
+    PLAYBACK_FILE,
 };
 
 pub struct Show {
     playback: Playback,
     signature: String,
     origin: Instant,
+    current: Vec<Slide>,
+    hold: Option<Hold>,
+    fresh: bool,
     key: String,
     frame: Rgba,
+    width: u32,
+    height: u32,
     generation: u64,
     broken: HashSet<String>,
     logged: HashSet<String>,
+}
+
+#[derive(Clone)]
+struct Hold {
+    slide: Slide,
+    until: Instant,
 }
 
 enum Paint {
@@ -54,13 +65,20 @@ impl Paint {
 }
 
 impl Show {
-    pub fn new() -> Self {
+    pub fn new(width: u32, height: u32) -> Self {
+        let width = width.max(1);
+        let height = height.max(1);
         Self {
             playback: Playback::wait(0),
             signature: String::new(),
             origin: Instant::now(),
+            current: Vec::new(),
+            hold: None,
+            fresh: false,
             key: String::new(),
-            frame: Rgba::black(FRAME_W, FRAME_H),
+            frame: Rgba::black(width, height),
+            width,
+            height,
             generation: 0,
             broken: HashSet::new(),
             logged: HashSet::new(),
@@ -68,14 +86,18 @@ impl Show {
     }
 
     pub fn update(&mut self, data: &Path, now: Instant) {
+        self.update_at(data, now, SystemTime::now());
+    }
+
+    pub fn update_at(&mut self, data: &Path, now: Instant, wall: SystemTime) {
         self.reload(data);
         for _ in 0..32 {
-            let paint = self.describe(data, now);
+            let paint = self.describe(data, now, wall);
             let key = paint.key();
             if key == self.key {
                 return;
             }
-            match draw(&paint) {
+            match draw(self.width, self.height, &paint) {
                 Ok(frame) => {
                     self.frame = frame;
                     self.key = key;
@@ -101,14 +123,25 @@ impl Show {
 
     fn reload(&mut self, data: &Path) {
         match Playback::load(&data.join(PLAYBACK_FILE)) {
-            Ok(Some(playback)) if playback != self.playback => self.playback = playback,
+            Ok(Some(playback)) if playback != self.playback => {
+                self.playback = playback;
+                self.fresh = true;
+            }
+            Ok(None) => {
+                let logo = Playback::brand(0);
+                if self.playback != logo {
+                    self.playback = logo;
+                }
+            }
             Ok(_) => {}
             Err(err) => self.log("playback", &format!("wiedergabe: {err}")),
         }
     }
 
-    fn describe(&mut self, data: &Path, now: Instant) -> Paint {
+    fn describe(&mut self, data: &Path, now: Instant, wall: SystemTime) -> Paint {
         let rotation = self.playback.rotation_degrees;
+        let fresh = self.fresh;
+        self.fresh = false;
         match self.playback.screen.clone() {
             Screen::Wait => Paint::Wait,
             Screen::Brand => wordmark(rotation),
@@ -116,7 +149,99 @@ impl Show {
                 rotation,
                 text: code,
             },
-            Screen::Loop { items } => self.describe_loop(data, rotation, &items, now),
+            Screen::Loop { items } => self.play(data, rotation, "loop", &items, now, fresh),
+            Screen::Plan { plan } => {
+                let active = active_at(&plan, wall);
+                self.play(data, rotation, &active.key, active.items, now, fresh)
+            }
+        }
+    }
+
+    /// Ein neues Dokument beginnt sofort. Ein Wechsel der Uhrzeit spielt den
+    /// laufenden Spot zu Ende und nimmt dann die neue Schleife.
+    fn play(
+        &mut self,
+        data: &Path,
+        rotation: i32,
+        key: &str,
+        items: &[Slide],
+        now: Instant,
+        fresh: bool,
+    ) -> Paint {
+        let desired = format!("{key}|{}", loop_signature(rotation, items));
+        if fresh {
+            self.hold = None;
+            self.signature.clear();
+            return self.describe_loop(data, rotation, &desired, items, now);
+        }
+        if let Some(hold) = self.hold.clone() {
+            if now < hold.until {
+                return self.paint_slide(data, rotation, &hold.slide);
+            }
+            self.hold = None;
+            self.signature.clear();
+            return self.describe_loop(data, rotation, &desired, items, now);
+        }
+        if !self.signature.is_empty() && desired != self.signature {
+            if let Some((slide, until)) = self.spot_end(now) {
+                self.hold = Some(Hold {
+                    slide: slide.clone(),
+                    until,
+                });
+                return self.paint_slide(data, rotation, &slide);
+            }
+            self.signature.clear();
+        }
+        self.describe_loop(data, rotation, &desired, items, now)
+    }
+
+    fn spot_end(&self, now: Instant) -> Option<(Slide, Instant)> {
+        if self.current.is_empty() {
+            return None;
+        }
+        let durations: Vec<u128> = self
+            .current
+            .iter()
+            .map(|item| u128::from(seconds(item.duration_seconds)) * 1000)
+            .collect();
+        let total: u128 = durations.iter().sum();
+        if total == 0 {
+            return None;
+        }
+        let elapsed = now.saturating_duration_since(self.origin).as_millis();
+        let mut rest = elapsed % total;
+        for (index, duration) in durations.iter().enumerate() {
+            if rest < *duration {
+                if rest == 0 && elapsed > 0 {
+                    return None;
+                }
+                let left = duration - rest;
+                return Some((self.current[index].clone(), now + Duration::from_millis(left as u64)));
+            }
+            rest -= duration;
+        }
+        None
+    }
+
+    fn paint_slide(&mut self, data: &Path, rotation: i32, item: &Slide) -> Paint {
+        if self.broken.contains(&item.path) {
+            return wordmark(rotation);
+        }
+        let Some(path) = media_file(data, &item.path) else {
+            self.broken.insert(item.path.clone());
+            return wordmark(rotation);
+        };
+        if !path.is_file() {
+            self.broken.insert(item.path.clone());
+            return wordmark(rotation);
+        }
+        let modified = fs::metadata(&path).and_then(|m| m.modified()).ok();
+        Paint::Image {
+            rotation,
+            fit: item.fit,
+            rel: item.path.clone(),
+            path,
+            modified,
         }
     }
 
@@ -124,13 +249,14 @@ impl Show {
         &mut self,
         data: &Path,
         rotation: i32,
+        signature: &str,
         items: &[Slide],
         now: Instant,
     ) -> Paint {
-        let signature = loop_signature(rotation, items);
         if signature != self.signature {
-            self.signature = signature;
+            self.signature = signature.to_string();
             self.origin = now;
+            self.current = items.to_vec();
             self.broken.clear();
         }
         if items.is_empty() {
@@ -187,10 +313,10 @@ fn wordmark(rotation: i32) -> Paint {
     }
 }
 
-fn draw(paint: &Paint) -> Result<Rgba, String> {
+fn draw(width: u32, height: u32, paint: &Paint) -> Result<Rgba, String> {
     match paint {
-        Paint::Wait => Ok(Rgba::black(FRAME_W, FRAME_H)),
-        Paint::Text { rotation, text } => Ok(compose_text(FRAME_W, FRAME_H, *rotation, text)),
+        Paint::Wait => Ok(Rgba::black(width, height)),
+        Paint::Text { rotation, text } => Ok(compose_text(width, height, *rotation, text)),
         Paint::Image {
             rotation,
             fit,
@@ -200,7 +326,7 @@ fn draw(paint: &Paint) -> Result<Rgba, String> {
         } => {
             let bytes = fs::read(path).map_err(|_| rel.clone())?;
             let image = decode_image(&bytes).map_err(|_| rel.clone())?;
-            Ok(compose_image(FRAME_W, FRAME_H, *rotation, *fit, &image))
+            Ok(compose_image(width, height, *rotation, *fit, &image))
         }
     }
 }
@@ -275,7 +401,7 @@ pub fn pack_xrgb(frame: &Rgba, dst_w: u32, dst_h: u32) -> Vec<u32> {
 mod tests {
     use super::*;
     use image::ImageEncoder;
-    use screeno_device::Slide;
+    use screeno_device::{Slide, FRAME_H, FRAME_W};
 
     #[test]
     fn index_follows_the_durations_and_wraps() {
@@ -304,7 +430,7 @@ mod tests {
             0,
             vec![slide("media/red.png", 10), slide("media/blue.png", 10)],
         );
-        let mut show = Show::new();
+        let mut show = Show::new(FRAME_W, FRAME_H);
         show.update(&dir, origin);
         assert_eq!(show.frame().pixel(400, 400)[0], 200);
 
@@ -326,6 +452,59 @@ mod tests {
     }
 
     #[test]
+    fn a_window_waits_until_the_current_spot_ends() {
+        let dir = std::env::temp_dir().join(format!("screeno-hold-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("media")).unwrap();
+        write_png(&dir.join("media").join("red.png"), [200, 0, 0, 255]);
+        write_png(&dir.join("media").join("green.png"), [0, 180, 0, 255]);
+        let plan = screeno_device::Plan {
+            timezone: "Europe/Berlin".into(),
+            standard: vec![slide("media/red.png", 10)],
+            days: vec![screeno_device::PlanDay {
+                weekday: "wed".into(),
+                items: vec![slide("media/red.png", 10)],
+                windows: vec![screeno_device::PlanWindow {
+                    id: "mittag".into(),
+                    start: "11:00".into(),
+                    end: "13:00".into(),
+                    items: vec![slide("media/green.png", 10)],
+                }],
+            }],
+            periods: vec![],
+        };
+        Playback::store(&dir.join(PLAYBACK_FILE), &Playback::plan(0, plan)).unwrap();
+        let origin = Instant::now();
+        let ten_fifty_nine = std::time::UNIX_EPOCH + Duration::from_secs(1_795_600_740);
+        let eleven = std::time::UNIX_EPOCH + Duration::from_secs(1_795_600_860);
+        let mut show = Show::new(FRAME_W, FRAME_H);
+        show.update_at(&dir, origin, ten_fifty_nine);
+        assert_eq!(show.frame().pixel(400, 400)[0], 200);
+
+        show.update_at(&dir, origin + Duration::from_secs(2), eleven);
+        assert_eq!(
+            show.frame().pixel(400, 400)[0],
+            200,
+            "der laufende spot spielt zu ende"
+        );
+        show.update_at(&dir, origin + Duration::from_secs(10), eleven);
+        assert_eq!(show.frame().pixel(400, 400)[1], 180);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_logo_shows_before_the_agent_publishes() {
+        let dir = std::env::temp_dir().join(format!("screeno-logo-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut show = Show::new(FRAME_W, FRAME_H);
+        show.update(&dir, Instant::now());
+        assert!(show.frame().px.chunks(4).any(|p| p == [255, 255, 255, 255]));
+        assert_eq!(show.frame().pixel(0, 0), [0, 0, 0, 255]);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn the_pairing_code_is_drawn() {
         let dir = std::env::temp_dir().join(format!("screeno-code-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -335,7 +514,7 @@ mod tests {
             &Playback::code(0, "050471".into()),
         )
         .unwrap();
-        let mut show = Show::new();
+        let mut show = Show::new(FRAME_W, FRAME_H);
         show.update(&dir, Instant::now());
         assert_eq!(show.frame().pixel(0, 0), [0, 0, 0, 255]);
         assert!(show.frame().px.chunks(4).any(|p| p == [255, 255, 255, 255]));

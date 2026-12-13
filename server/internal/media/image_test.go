@@ -9,6 +9,7 @@ import (
 	"image/color"
 	"image/draw"
 	"image/jpeg"
+	"image/png"
 	"testing"
 
 	"screeno/server/internal/domain"
@@ -33,6 +34,25 @@ func TestLandscapeJPEG(t *testing.T) {
 	img := mustDecode(t, res.Landscape)
 	if img.Bounds().Dx() != domain.LandscapeWidth || img.Bounds().Dy() != domain.LandscapeHeight {
 		t.Fatalf("bounds %v", img.Bounds())
+	}
+}
+
+func TestConvertToScreen(t *testing.T) {
+	src := solid(400, 200, color.RGBA{0, 128, 0, 255})
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, src); err != nil {
+		t.Fatal(err)
+	}
+	res, err := ConvertTo(buf.Bytes(), 1280, 720, 720, 1280)
+	if err != nil {
+		t.Fatal(err)
+	}
+	img := mustDecode(t, res.Landscape)
+	if img.Bounds().Dx() != 1280 || img.Bounds().Dy() != 720 {
+		t.Fatalf("bounds %v", img.Bounds())
+	}
+	if res.Portrait != nil {
+		t.Fatal("landscape source has a portrait rendition")
 	}
 }
 

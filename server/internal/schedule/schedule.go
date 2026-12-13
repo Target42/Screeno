@@ -1,10 +1,20 @@
-// Package schedule entscheidet, welches Zeitfenster einer Gruppe jetzt gilt.
+// Package schedule löst den Wochenplan einer Gruppe auf.
 //
-// Ein Fenster hat Wochentage und eine Uhrzeit von einschließlich Start bis
-// ausschließlich Ende. 22:00–06:00 läuft über Mitternacht: am Folgetag früh
-// gilt es noch, wenn der Vortag ausgewählt ist. 22:00–00:00 endet um Mitternacht
-// und wird als 22:00–24:00 gespeichert. Trifft kein Fenster zu, bleibt die
-// Standard-Schleife. Die Uhr ist Europe/Berlin, bis ein Standort eine andere Zone liefert.
+// Ein Wochentag ist leer, eine eigene Schleife oder „Wie Vortag“.
+// „Wie Vortag“ übernimmt Schleife und Uhrzeiten vom vorherigen Tag.
+// Die Kette läuft zurück, bis ein Tag eine eigene Schleife hat.
+// Zeigen alle sieben nur auf den Vortag, bleibt die Standard-Schleife.
+//
+// Eine Uhrzeit gehört zu einem Tag mit eigener Schleife. Sie beginnt und
+// endet am selben Tag, von einschließlich Start bis ausschließlich Ende.
+// 22:00–00:00 endet um Mitternacht und wird als 22:00–24:00 gespeichert.
+//
+// Ein Zeitraum hat eigene Daten, eigene Standard-Schleife und eigene Tage.
+// Erster und letzter Tag gehören dazu. Liegen zwei Zeiträume auf einem Tag,
+// gilt der kürzere. Sind beide gleich lang, gilt der mit dem späteren Anfang.
+// Sind Anfang und Länge gleich, gilt die kleinere ID.
+//
+// Die Uhr ist Europe/Berlin, bis ein Standort eine andere Zone liefert.
 package schedule
 
 import (
@@ -19,13 +29,28 @@ import (
 
 const minutesPerDay = 24 * 60
 
+const (
+	// ModeUnset lässt an diesem Tag die Standard-Schleife des Plans laufen.
+	ModeUnset = ""
+	// ModeOwn gibt dem Tag eine eigene Schleife und eigene Uhrzeiten.
+	ModeOwn = "own"
+	// ModePrevious übernimmt den ganzen vorherigen Wochentag.
+	ModePrevious = "previous"
+)
+
 var (
-	// ErrWeekday meint einen fehlenden, doppelten oder unbekannten Wochentag.
+	// ErrWeekday meint einen fehlenden oder unbekannten Wochentag.
 	ErrWeekday = errors.New("schedule: weekday")
+	// ErrMode meint eine andere Angabe als own oder previous.
+	ErrMode = errors.New("schedule: mode")
 	// ErrClock meint eine Uhrzeit, die nicht HH:MM ist. 24:00 ist nur als Ende erlaubt.
 	ErrClock = errors.New("schedule: clock")
 	// ErrEmpty meint Start und Ende auf derselben Minute.
 	ErrEmpty = errors.New("schedule: empty")
+	// ErrSameDay meint ein Fenster, das über Mitternacht geht.
+	ErrSameDay = errors.New("schedule: same day")
+	// ErrDate meint ein Datum, das nicht JJJJ-MM-TT ist, oder ein Ende vor dem Anfang.
+	ErrDate = errors.New("schedule: date")
 )
 
 var weekdayNames = [7]string{"mon", "tue", "wed", "thu", "fri", "sat", "sun"}
@@ -38,45 +63,57 @@ var berlin = func() *time.Location {
 	return loc
 }()
 
-// Berlin ist die Zone, in der Zeitfenster gelten, solange das Display keinen Standort hat.
+// Berlin ist die Zone, in der Zeiten gelten, solange das Display keinen Standort hat.
 func Berlin() *time.Location { return berlin }
 
-// Window ist ein Zeitfenster. Weekdays: Bit 0 ist Montag, Bit 6 ist Sonntag.
+// Window ist eine Uhrzeit an einem Tag.
 type Window struct {
 	ID          string
-	Weekdays    uint8
 	StartMinute int
 	EndMinute   int
 }
 
-// ParseWeekdays liest mon…sun. Die Reihenfolge im Ergebnis ist immer Montag bis Sonntag.
-func ParseWeekdays(names []string) (uint8, error) {
-	if len(names) == 0 {
-		return 0, ErrWeekday
-	}
-	var bits uint8
-	seen := make(map[string]bool, len(names))
-	for _, name := range names {
-		name = strings.ToLower(strings.TrimSpace(name))
-		day, ok := weekdayIndex(name)
-		if !ok || seen[name] {
-			return 0, ErrWeekday
-		}
-		seen[name] = true
-		bits |= 1 << day
-	}
-	return bits, nil
+// Day ist die Angabe eines Wochentags, bevor „Wie Vortag“ aufgelöst ist.
+type Day struct {
+	Mode    string
+	Windows []Window
 }
 
-// FormatWeekdays liefert die gesetzten Tage von Montag bis Sonntag.
-func FormatWeekdays(bits uint8) []string {
-	out := make([]string, 0, 7)
-	for i := 0; i < 7; i++ {
-		if bits&(1<<uint(i)) != 0 {
-			out = append(out, weekdayNames[i])
-		}
+// Period ist ein Zeitraum. Start und End sind Kalendertage, beide inklusive.
+type Period struct {
+	ID    string
+	Start time.Time
+	End   time.Time
+}
+
+// ParseWeekday liest mon…sun. 0 ist Montag, 6 ist Sonntag.
+func ParseWeekday(name string) (int, error) {
+	name = strings.ToLower(strings.TrimSpace(name))
+	day, ok := weekdayIndex(name)
+	if !ok {
+		return 0, ErrWeekday
 	}
-	return out
+	return day, nil
+}
+
+// WeekdayName liefert mon…sun.
+func WeekdayName(day int) (string, bool) {
+	if day < 0 || day > 6 {
+		return "", false
+	}
+	return weekdayNames[day], true
+}
+
+// ParseMode liest own oder previous.
+func ParseMode(mode string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case ModeOwn:
+		return ModeOwn, nil
+	case ModePrevious:
+		return ModePrevious, nil
+	default:
+		return "", ErrMode
+	}
 }
 
 // ParseClock liest HH:MM. 24:00 ist 1440 und nur als Ende sinnvoll.
@@ -100,7 +137,8 @@ func FormatClock(minute int) string {
 	return fmt.Sprintf("%02d:%02d", minute/60, minute%60)
 }
 
-// Normalize macht aus 22:00–00:00 ein Ende um Mitternacht und lehnt leere Fenster ab.
+// Normalize macht aus 22:00–00:00 ein Ende um Mitternacht.
+// Ein Fenster, das über Mitternacht geht, lehnt es ab.
 func Normalize(start, end int) (int, int, error) {
 	if start < 0 || start >= minutesPerDay || end < 0 || end > minutesPerDay {
 		return 0, 0, ErrClock
@@ -111,19 +149,76 @@ func Normalize(start, end int) (int, int, error) {
 	if start == end {
 		return 0, 0, ErrEmpty
 	}
+	if start > end {
+		return 0, 0, ErrSameDay
+	}
 	return start, end, nil
 }
 
-// Active liefert die ID des Fensters, das jetzt gilt.
-// Treffen mehrere zu, gewinnt die kleinste ID. Überschneidungen lehnt der Server beim Speichern ab.
-func Active(windows []Window, now time.Time, loc *time.Location) (string, bool) {
-	if loc == nil {
-		loc = berlin
+// ParseDate liest JJJJ-MM-TT als Kalendertag.
+func ParseDate(s string) (time.Time, error) {
+	s = strings.TrimSpace(s)
+	day, err := time.Parse("2006-01-02", s)
+	if err != nil || day.Format("2006-01-02") != s {
+		return time.Time{}, ErrDate
 	}
-	local := now.In(loc)
+	return day, nil
+}
+
+// FormatDate schreibt JJJJ-MM-TT.
+func FormatDate(day time.Time) string {
+	return day.Format("2006-01-02")
+}
+
+// DateRange prüft Anfang und Ende. Beide Tage gehören dazu.
+func DateRange(start, end string) (time.Time, time.Time, error) {
+	from, err := ParseDate(start)
+	if err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+	to, err := ParseDate(end)
+	if err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+	if to.Before(from) {
+		return time.Time{}, time.Time{}, ErrDate
+	}
+	return from, to, nil
+}
+
+// Resolve löst „Wie Vortag“ auf. Das Ergebnis hat nur noch eigene Tage und leere Tage.
+// Uhrzeiten werden vom Tag mit der eigenen Schleife mitgenommen.
+// Der zweite Wert nennt für jeden Tag den Wochentag, von dem die Schleife stammt, oder -1.
+func Resolve(days [7]Day) ([7]Day, [7]int) {
+	var out [7]Day
+	from := [7]int{-1, -1, -1, -1, -1, -1, -1}
+	for i := 0; i < 7; i++ {
+		seen := [7]bool{}
+		j := i
+		for days[j].Mode == ModePrevious {
+			if seen[j] {
+				j = -1
+				break
+			}
+			seen[j] = true
+			j = (j + 6) % 7
+		}
+		if j < 0 || days[j].Mode != ModeOwn {
+			continue
+		}
+		out[i] = days[j]
+		out[i].Mode = ModeOwn
+		from[i] = j
+	}
+	return out, from
+}
+
+// ActiveWindow liefert die ID der Uhrzeit, die diese Minute einschließt.
+// Treffen mehrere zu, gewinnt die kleinste ID.
+func ActiveWindow(windows []Window, minute int) (string, bool) {
 	chosen := ""
 	for _, w := range windows {
-		if !covers(w, local) {
+		if minute < w.StartMinute || minute >= w.EndMinute {
 			continue
 		}
 		if chosen == "" || w.ID < chosen {
@@ -133,61 +228,78 @@ func Active(windows []Window, now time.Time, loc *time.Location) (string, bool) 
 	return chosen, chosen != ""
 }
 
-// Overlaps meldet, ob zwei Fenster irgendwann gleichzeitig gelten.
+// Overlaps meldet, ob zwei Uhrzeiten desselben Tages gleichzeitig gelten.
 func Overlaps(a, b Window) bool {
-	for _, left := range spans(a) {
-		for _, right := range spans(b) {
-			if left[0] < right[1] && right[0] < left[1] {
-				return true
-			}
-		}
-	}
-	return false
+	return a.StartMinute < b.EndMinute && b.StartMinute < a.EndMinute
 }
 
-func covers(w Window, local time.Time) bool {
-	minute := local.Hour()*60 + local.Minute()
-	today := weekdayBit(local.Weekday())
-	if w.StartMinute < w.EndMinute {
-		if minute < w.StartMinute || minute >= w.EndMinute {
-			return false
-		}
-		return w.Weekdays&today != 0
-	}
-	if minute >= w.StartMinute {
-		return w.Weekdays&today != 0
-	}
-	if minute < w.EndMinute {
-		yesterday := weekdayBit(local.AddDate(0, 0, -1).Weekday())
-		return w.Weekdays&yesterday != 0
-	}
-	return false
-}
-
-// spans legt jedes Fenster auf eine Woche aus Minuten, halb offen.
-// Ein Fenster über Mitternacht belegt den Abend des gewählten Tags und den Morgen des Folgetags.
-func spans(w Window) [][2]int {
-	var out [][2]int
-	for day := 0; day < 7; day++ {
-		if w.Weekdays&(1<<uint(day)) == 0 {
+// PickPeriod wählt den Zeitraum, der an diesem Kalendertag gilt.
+func PickPeriod(periods []Period, day time.Time) (string, bool) {
+	day = dateOnly(day)
+	best := -1
+	for i := range periods {
+		if !coversDay(periods[i], day) {
 			continue
 		}
-		base := day * minutesPerDay
-		if w.StartMinute < w.EndMinute {
-			out = append(out, [2]int{base + w.StartMinute, base + w.EndMinute})
-			continue
-		}
-		out = append(out, [2]int{base + w.StartMinute, base + minutesPerDay})
-		if w.EndMinute > 0 {
-			next := ((day + 1) % 7) * minutesPerDay
-			out = append(out, [2]int{next, next + w.EndMinute})
+		if best < 0 || earlierChoice(periods[i], periods[best]) {
+			best = i
 		}
 	}
-	return out
+	if best < 0 {
+		return "", false
+	}
+	return periods[best].ID, true
 }
 
-func weekdayBit(day time.Weekday) uint8 {
-	return 1 << uint((int(day)+6)%7)
+// Civil ist der Kalendertag von t in der Zone, ohne Uhrzeit.
+func Civil(t time.Time, loc *time.Location) time.Time {
+	if loc == nil {
+		loc = berlin
+	}
+	year, month, day := t.In(loc).Date()
+	return time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
+}
+
+// MinuteOf ist die Minute seit Mitternacht in der Zone.
+func MinuteOf(t time.Time, loc *time.Location) int {
+	if loc == nil {
+		loc = berlin
+	}
+	local := t.In(loc)
+	return local.Hour()*60 + local.Minute()
+}
+
+// WeekdayIndex liefert 0 für Montag bis 6 für Sonntag, in der Zone.
+func WeekdayIndex(t time.Time, loc *time.Location) int {
+	if loc == nil {
+		loc = berlin
+	}
+	return (int(t.In(loc).Weekday()) + 6) % 7
+}
+
+func earlierChoice(a, b Period) bool {
+	la, lb := length(a), length(b)
+	if la != lb {
+		return la < lb
+	}
+	if !dateOnly(a.Start).Equal(dateOnly(b.Start)) {
+		return dateOnly(a.Start).After(dateOnly(b.Start))
+	}
+	return a.ID < b.ID
+}
+
+func coversDay(p Period, day time.Time) bool {
+	start, end := dateOnly(p.Start), dateOnly(p.End)
+	return !day.Before(start) && !day.After(end)
+}
+
+func length(p Period) int {
+	return int(dateOnly(p.End).Sub(dateOnly(p.Start)).Hours()/24) + 1
+}
+
+func dateOnly(t time.Time) time.Time {
+	year, month, day := t.Date()
+	return time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
 }
 
 func weekdayIndex(name string) (int, bool) {

@@ -18,6 +18,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -288,16 +289,22 @@ func TestGroupWindows(t *testing.T) {
 		"items": []map[string]any{{"media_id": uploaded.ID, "duration_seconds": 10}},
 	}, nil, http.StatusOK)
 
-	user.json(http.MethodPost, "/v1/groups/"+groupID+"/windows", map[string]any{
-		"name": "Mittag", "weekdays": []string{}, "start": "12:00", "end": "13:00",
+	user.json(http.MethodPut, "/v1/groups/"+groupID+"/days/wed", map[string]any{
+		"mode":  "own",
+		"items": []map[string]any{{"media_id": uploaded.ID, "duration_seconds": 15}},
+	}, nil, http.StatusOK)
+	user.json(http.MethodPost, "/v1/groups/"+groupID+"/days/wed/windows", map[string]any{
+		"name": "Mittag", "start": "12:00", "end": "12:00",
 	}, nil, http.StatusBadRequest)
-	user.json(http.MethodPost, "/v1/groups/"+groupID+"/windows", map[string]any{
-		"name": "Leer", "weekdays": []string{"wed"}, "start": "10:00", "end": "10:00",
+	user.json(http.MethodPost, "/v1/groups/"+groupID+"/days/wed/windows", map[string]any{
+		"name": "Nacht", "start": "22:00", "end": "06:00",
+		"items": []map[string]any{{"media_id": uploaded.ID, "duration_seconds": 7}},
 	}, nil, http.StatusBadRequest)
+	user.json(http.MethodPost, "/v1/groups/"+groupID+"/days/tue/windows", windowPayload("Früh", "08:00", "09:00", uploaded.ID, 5), nil, http.StatusBadRequest)
 
 	var lunch windowBody
-	user.json(http.MethodPost, "/v1/groups/"+groupID+"/windows", windowPayload("Mittag", []string{"wed"}, "12:00", "13:00", uploaded.ID, 8), &lunch, http.StatusCreated)
-	if lunch.Start != "12:00" || lunch.End != "13:00" || len(lunch.Weekdays) != 1 || lunch.Weekdays[0] != "wed" {
+	user.json(http.MethodPost, "/v1/groups/"+groupID+"/days/wed/windows", windowPayload("Mittag", "12:00", "13:00", uploaded.ID, 8), &lunch, http.StatusCreated)
+	if lunch.Start != "12:00" || lunch.End != "13:00" || lunch.Weekday != "wed" {
 		t.Fatalf("lunch %+v", lunch)
 	}
 	if len(lunch.Items) != 1 || lunch.Items[0].DurationSeconds != 8 {
@@ -306,17 +313,18 @@ func TestGroupWindows(t *testing.T) {
 	var overlap struct {
 		Error string `json:"error"`
 	}
-	user.json(http.MethodPost, "/v1/groups/"+groupID+"/windows", windowPayload("Zu viel", []string{"wed"}, "12:30", "13:30", uploaded.ID, 9), &overlap, http.StatusConflict)
+	user.json(http.MethodPost, "/v1/groups/"+groupID+"/days/wed/windows", windowPayload("Zu viel", "12:30", "13:30", uploaded.ID, 9), &overlap, http.StatusConflict)
 	if overlap.Error != "Zeitfenster überschneidet sich mit einem anderen" {
 		t.Fatal(overlap.Error)
 	}
 	var evening windowBody
-	user.json(http.MethodPost, "/v1/groups/"+groupID+"/windows", windowPayload("Abend", []string{"wed"}, "18:00", "20:00", uploaded.ID, 20), &evening, http.StatusCreated)
-
-	var night windowBody
-	user.json(http.MethodPost, "/v1/groups/"+groupID+"/windows", windowPayload("Nacht", []string{"wed"}, "22:00", "06:00", uploaded.ID, 7), &night, http.StatusCreated)
+	user.json(http.MethodPost, "/v1/groups/"+groupID+"/days/wed/windows", windowPayload("Abend", "18:00", "20:00", uploaded.ID, 20), &evening, http.StatusCreated)
+	user.json(http.MethodPut, "/v1/groups/"+groupID+"/days/thu", map[string]any{
+		"mode":  "own",
+		"items": []map[string]any{{"media_id": uploaded.ID, "duration_seconds": 6}},
+	}, nil, http.StatusOK)
 	var untilMidnight windowBody
-	user.json(http.MethodPost, "/v1/groups/"+groupID+"/windows", windowPayload("Schluss", []string{"thu"}, "22:00", "00:00", uploaded.ID, 4), &untilMidnight, http.StatusCreated)
+	user.json(http.MethodPost, "/v1/groups/"+groupID+"/days/thu/windows", windowPayload("Schluss", "22:00", "00:00", uploaded.ID, 4), &untilMidnight, http.StatusCreated)
 	if untilMidnight.End != "24:00" {
 		t.Fatalf("end %s", untilMidnight.End)
 	}
@@ -334,7 +342,7 @@ func TestGroupWindows(t *testing.T) {
 
 	assertSync(t, dev, "window", lunch.ID, 8)
 	setClock(srv, at.Add(3*time.Hour)) // 15:30
-	assertSync(t, dev, "standard", "", 10)
+	assertSync(t, dev, "day", "", 15)
 
 	var standard loopBody
 	user.json(http.MethodGet, "/v1/groups/"+groupID+"/loop", nil, &standard, http.StatusOK)
@@ -344,24 +352,61 @@ func TestGroupWindows(t *testing.T) {
 	user.json(http.MethodPut, "/v1/groups/"+groupID+"/loop", map[string]any{
 		"items": []map[string]any{{"media_id": uploaded.ID, "duration_seconds": 11}},
 	}, nil, http.StatusOK)
+	assertSync(t, dev, "day", "", 15)
+	setClock(srv, time.Date(2026, 11, 24, 15, 30, 0, 0, loc)) // Dienstag
 	assertSync(t, dev, "standard", "", 11)
+	user.json(http.MethodPut, "/v1/groups/"+groupID+"/days/tue", map[string]any{"mode": "previous"}, nil, http.StatusOK)
+	user.json(http.MethodPut, "/v1/groups/"+groupID+"/days/mon", map[string]any{
+		"mode":  "own",
+		"items": []map[string]any{{"media_id": uploaded.ID, "duration_seconds": 14}},
+	}, nil, http.StatusOK)
+	assertSync(t, dev, "day", "", 14)
+	user.json(http.MethodPut, "/v1/groups/"+groupID+"/days/mon", map[string]any{
+		"mode":  "own",
+		"items": []map[string]any{{"media_id": uploaded.ID, "duration_seconds": 16}},
+	}, nil, http.StatusOK)
+	assertSync(t, dev, "day", "", 16)
+
 	setClock(srv, at)
 	assertSync(t, dev, "window", lunch.ID, 8)
-
 	setClock(srv, time.Date(2026, 11, 25, 18, 30, 0, 0, loc))
 	assertSync(t, dev, "window", evening.ID, 20)
-	setClock(srv, time.Date(2026, 11, 25, 23, 30, 0, 0, loc))
-	assertSync(t, dev, "window", night.ID, 7)
-	setClock(srv, time.Date(2026, 11, 26, 5, 0, 0, 0, loc))
-	assertSync(t, dev, "window", night.ID, 7)
-	setClock(srv, time.Date(2026, 11, 26, 6, 0, 0, 0, loc))
+	setClock(srv, time.Date(2026, 11, 26, 22, 30, 0, 0, loc))
+	assertSync(t, dev, "window", untilMidnight.ID, 4)
+	setClock(srv, time.Date(2026, 11, 26, 12, 30, 0, 0, loc))
+	assertSync(t, dev, "day", "", 6)
+	user.json(http.MethodPut, "/v1/groups/"+groupID+"/days/thu", map[string]any{"mode": "previous"}, nil, http.StatusOK)
+	assertSync(t, dev, "window", lunch.ID, 8)
+
+	var period struct {
+		ID string `json:"id"`
+	}
+	user.json(http.MethodPost, "/v1/groups/"+groupID+"/periods", map[string]any{
+		"name": "Advent", "start": "2026-11-20", "end": "2026-11-30",
+		"items": []map[string]any{{"media_id": uploaded.ID, "duration_seconds": 4}},
+	}, &period, http.StatusCreated)
+	setClock(srv, time.Date(2026, 11, 26, 15, 0, 0, 0, loc))
+	assertSync(t, dev, "period", "", 4)
+	var nikolaus struct {
+		ID string `json:"id"`
+	}
+	user.json(http.MethodPost, "/v1/groups/"+groupID+"/periods", map[string]any{
+		"name": "Ein Tag", "start": "2026-11-26", "end": "2026-11-26",
+		"items": []map[string]any{{"media_id": uploaded.ID, "duration_seconds": 3}},
+	}, &nikolaus, http.StatusCreated)
+	assertSync(t, dev, "period", "", 3)
+	setClock(srv, time.Date(2026, 11, 27, 15, 0, 0, 0, loc))
+	assertSync(t, dev, "period", "", 4)
+	setClock(srv, time.Date(2026, 12, 6, 15, 0, 0, 0, loc))
 	assertSync(t, dev, "standard", "", 11)
 
+	user.json(http.MethodDelete, "/v1/groups/"+groupID+"/periods/"+nikolaus.ID, nil, nil, http.StatusNoContent)
+	user.json(http.MethodDelete, "/v1/groups/"+groupID+"/periods/"+period.ID, nil, nil, http.StatusNoContent)
 	user.json(http.MethodDelete, "/v1/groups/"+groupID+"/windows/"+lunch.ID, nil, nil, http.StatusNoContent)
 	setClock(srv, at)
-	assertSync(t, dev, "standard", "", 11)
+	assertSync(t, dev, "day", "", 15)
 
-	user.json(http.MethodPut, "/v1/groups/"+groupID+"/windows/"+evening.ID, windowPayload("Spät", []string{"wed"}, "18:00", "21:00", uploaded.ID, 9), &evening, http.StatusOK)
+	user.json(http.MethodPut, "/v1/groups/"+groupID+"/windows/"+evening.ID, windowPayload("Spät", "18:00", "21:00", uploaded.ID, 9), &evening, http.StatusOK)
 	if evening.Name != "Spät" || evening.End != "21:00" {
 		t.Fatalf("updated %+v", evening)
 	}
@@ -372,7 +417,7 @@ func TestGroupWindows(t *testing.T) {
 	other.json(http.MethodPost, "/v1/accounts", map[string]string{
 		"email": "fremd@example.de", "password": "geheimnis-1", "name": "Fremd",
 	}, nil, http.StatusCreated)
-	other.json(http.MethodPost, "/v1/groups/"+groupID+"/windows", windowPayload("Fremd", []string{"wed"}, "08:00", "09:00", uploaded.ID, 5), nil, http.StatusNotFound)
+	other.json(http.MethodPost, "/v1/groups/"+groupID+"/days/wed/windows", windowPayload("Fremd", "08:00", "09:00", uploaded.ID, 5), nil, http.StatusNotFound)
 }
 
 func TestDeviceLocation(t *testing.T) {
@@ -447,8 +492,12 @@ func TestDeviceLocation(t *testing.T) {
 	user.json(http.MethodPut, "/v1/groups/"+groupID+"/loop", map[string]any{
 		"items": []map[string]any{{"media_id": uploaded.ID, "duration_seconds": 10}},
 	}, nil, http.StatusOK)
+	user.json(http.MethodPut, "/v1/groups/"+groupID+"/days/wed", map[string]any{
+		"mode":  "own",
+		"items": []map[string]any{{"media_id": uploaded.ID, "duration_seconds": 10}},
+	}, nil, http.StatusOK)
 	var lunch windowBody
-	user.json(http.MethodPost, "/v1/groups/"+groupID+"/windows", windowPayload("Mittag", []string{"wed"}, "12:00", "13:00", uploaded.ID, 8), &lunch, http.StatusCreated)
+	user.json(http.MethodPost, "/v1/groups/"+groupID+"/days/wed/windows", windowPayload("Mittag", "12:00", "13:00", uploaded.ID, 8), &lunch, http.StatusCreated)
 
 	assertPlayback(t, dev1, "window", lunch.ID, domain.DefaultTimezone, 8)
 	assertPlayback(t, dev2, "window", lunch.ID, "Europe/Vienna", 8)
@@ -461,13 +510,13 @@ func TestDeviceLocation(t *testing.T) {
 	if !samePlace(moved.Location, "Times Square, New York", ny) || !samePlace(moved.Suggested, vienna, "Europe/Vienna") {
 		t.Fatalf("device place %+v", moved)
 	}
-	assertPlayback(t, dev1, "standard", "", ny, 10)
+	assertPlayback(t, dev1, "day", "", ny, 10)
 
 	setClock(srv, time.Date(2026, 11, 25, 18, 30, 0, 0, berlin))
 	assertPlayback(t, dev1, "window", lunch.ID, ny, 8)
 
 	user.json(http.MethodDelete, "/v1/devices/"+dev1.id+"/location", nil, nil, http.StatusNoContent)
-	assertPlayback(t, dev1, "standard", "", domain.DefaultTimezone, 10)
+	assertPlayback(t, dev1, "day", "", domain.DefaultTimezone, 10)
 	setClock(srv, at)
 	assertPlayback(t, dev1, "window", lunch.ID, domain.DefaultTimezone, 8)
 
@@ -615,13 +664,70 @@ func assertPlayback(t *testing.T, dev deviceClient, source, windowID, timezone s
 	}
 }
 
-func windowPayload(name string, days []string, start, end, media string, seconds int) map[string]any {
+func windowPayload(name, start, end, media string, seconds int) map[string]any {
 	return map[string]any{
-		"name":     name,
-		"weekdays": days,
-		"start":    start,
-		"end":      end,
-		"items":    []map[string]any{{"media_id": media, "duration_seconds": seconds}},
+		"name":  name,
+		"start": start,
+		"end":   end,
+		"items": []map[string]any{{"media_id": media, "duration_seconds": seconds}},
+	}
+}
+
+func TestScreenSizeDoesNotSetOrientation(t *testing.T) {
+	t.Parallel()
+	ts := start(t)
+	user := newUser(t, ts.URL)
+	user.json(http.MethodPost, "/v1/accounts", map[string]string{
+		"email": "bild@example.de", "password": "geheimnis-1", "name": "Bild",
+	}, nil, http.StatusCreated)
+	id, secret := testDevice(t)
+	dev := deviceClient{t: t, base: ts.URL, id: id, secret: secret}
+	var hello struct {
+		PairingCode  string `json:"pairing_code"`
+		Orientation  string `json:"orientation"`
+		ScreenWidth  int    `json:"screen_width"`
+		ScreenHeight int    `json:"screen_height"`
+	}
+	dev.json(http.MethodPost, "/v1/devices/hello", map[string]any{
+		"id": id, "secret": secret, "width": 1080, "height": 1920,
+	}, &hello, http.StatusOK)
+	if hello.Orientation != "landscape" || hello.ScreenWidth != 1080 || hello.ScreenHeight != 1920 {
+		t.Fatalf("hello %+v", hello)
+	}
+	user.json(http.MethodPost, "/v1/pairings", map[string]string{"code": hello.PairingCode}, nil, http.StatusOK)
+
+	dev.width = 2560
+	dev.height = 1440
+	dev.json(http.MethodGet, "/v1/sync", nil, &struct{}{}, http.StatusOK)
+	found := findDevice(t, listDevices(t, user), id)
+	if found.Orientation != "landscape" || found.Rotation != 0 || found.ScreenWidth != 2560 || found.ScreenHeight != 1440 {
+		t.Fatalf("device %+v", found)
+	}
+}
+
+func TestUploadMatchesScreen(t *testing.T) {
+	t.Parallel()
+	ts := start(t)
+	user := newUser(t, ts.URL)
+	user.json(http.MethodPost, "/v1/accounts", map[string]string{
+		"email": "bildschirm@example.de", "password": "geheimnis-1", "name": "Bildschirm",
+	}, nil, http.StatusCreated)
+	id, secret := testDevice(t)
+	dev := deviceClient{t: t, base: ts.URL, id: id, secret: secret, width: 1280, height: 720}
+	var hello struct {
+		PairingCode string `json:"pairing_code"`
+	}
+	dev.json(http.MethodPost, "/v1/devices/hello", map[string]any{
+		"id": id, "secret": secret, "width": 1280, "height": 720,
+	}, &hello, http.StatusOK)
+	user.json(http.MethodPost, "/v1/pairings", map[string]string{"code": hello.PairingCode}, nil, http.StatusOK)
+
+	var uploaded mediaBody
+	user.upload("gross.png", pngBytes(t, 400, 200), &uploaded, http.StatusCreated)
+	landscape := dev.bytes(http.MethodGet, "/v1/media/"+uploaded.ID+"/landscape", http.StatusOK)
+	img := decodePNG(t, landscape)
+	if img.Bounds().Dx() != 1280 || img.Bounds().Dy() != 720 {
+		t.Fatalf("landscape %v", img.Bounds())
 	}
 }
 
@@ -669,13 +775,15 @@ type placeBody struct {
 }
 
 type deviceView struct {
-	ID          string     `json:"id"`
-	GroupID     string     `json:"group_id"`
-	Orientation string     `json:"orientation"`
-	Rotation    int        `json:"rotation_degrees"`
-	BottomEdge  string     `json:"bottom_edge"`
-	Location    *placeBody `json:"location"`
-	Suggested   *placeBody `json:"suggested_location"`
+	ID           string     `json:"id"`
+	GroupID      string     `json:"group_id"`
+	Orientation  string     `json:"orientation"`
+	Rotation     int        `json:"rotation_degrees"`
+	BottomEdge   string     `json:"bottom_edge"`
+	ScreenWidth  int        `json:"screen_width"`
+	ScreenHeight int        `json:"screen_height"`
+	Location     *placeBody `json:"location"`
+	Suggested    *placeBody `json:"suggested_location"`
 }
 
 type playBody struct {
@@ -709,12 +817,12 @@ type loopBody struct {
 }
 
 type windowBody struct {
-	ID       string   `json:"id"`
-	Name     string   `json:"name"`
-	Weekdays []string `json:"weekdays"`
-	Start    string   `json:"start"`
-	End      string   `json:"end"`
-	Items    []struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Weekday string `json:"weekday"`
+	Start   string `json:"start"`
+	End     string `json:"end"`
+	Items   []struct {
 		DurationSeconds int `json:"duration_seconds"`
 	} `json:"items"`
 }
@@ -833,6 +941,8 @@ type deviceClient struct {
 	base   string
 	id     string
 	secret string
+	width  int
+	height int
 }
 
 func (d deviceClient) json(method, p string, in any, out any, status int) {
@@ -863,6 +973,10 @@ func (d deviceClient) do(method, p string, in any, status int) []byte {
 	}
 	req.Header.Set("X-Device-Id", d.id)
 	req.Header.Set("X-Device-Secret", d.secret)
+	if d.width > 0 && d.height > 0 {
+		req.Header.Set("X-Screen-Width", strconv.Itoa(d.width))
+		req.Header.Set("X-Screen-Height", strconv.Itoa(d.height))
+	}
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

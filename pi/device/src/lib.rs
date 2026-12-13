@@ -1,14 +1,15 @@
 //! Lokaler Stand eines Screeno-Geräts.
 //!
 //! Der Agent legt die Identität an, holt die Schleife und schreibt `playback.json`.
-//! Der Player liest diese Datei und baut daraus das Bild. Der HDMI-Ausgang ist
-//! 1920×1080. Gedreht wird das Bild, nicht das Menü des Bildschirms.
+//! Der Player liest diese Datei und baut daraus das Bild. Die Bildgröße kommt vom
+//! angeschlossenen Bildschirm. Gedreht wird das Bild, nicht das Menü des Bildschirms.
 
 mod clock;
 mod font;
 mod frame;
 mod identity;
 mod playback;
+mod screen;
 mod sync;
 mod totp;
 
@@ -16,10 +17,14 @@ pub use clock::{parse_rfc3339, Clock};
 pub use frame::{compose_image, compose_text, decode_image, Fit, Rgba, FRAME_H, FRAME_W};
 pub use identity::Identity;
 pub use playback::{
-    atomic_write, clamp_seconds, Playback, Screen, Slide, DEVICE_FILE, PLAYBACK_FILE, SETUP_NOTICE,
-    WPS_NOTICE,
+    active_at, atomic_write, clamp_seconds, Active, Plan, PlanDay, PlanPeriod, PlanWindow, Playback,
+    Screen, Slide, CONNECTING_NOTICE, DEVICE_FILE, PLAYBACK_FILE, SETUP_NOTICE, WPS_NOTICE,
 };
-pub use sync::{media_stem, next_screen, rotation_of, Kind, Next, SyncBody};
+pub use screen::{ScreenSize, SCREEN_FILE};
+pub use sync::{
+    media_stem, next_screen, rotation_of, Kind, Next, SyncBody, SyncDay, SyncItem, SyncPeriod,
+    SyncSchedule, SyncWindow,
+};
 pub use totp::{canonical_secret, code};
 
 /// So lange nach der letzten erfolgreichen Abfrage bleibt ein Kopplungscode gültig.

@@ -2,6 +2,8 @@
 # Läuft im Alpine auf dem Pi. Prüft die Signatur und schreibt die Kartendatei
 # auf die SD-Karte, wenn die Version auf der Systempartition abweicht oder die
 # Karte nicht mehr startet und Screeno dort nicht eingerichtet ist.
+# Steckt beim Start keine Karte, fordert der Bildschirm auf, eine einzulegen,
+# und wartet, bis das Gerät sie erkennt.
 set -eu
 
 root=${1:?}
@@ -94,6 +96,61 @@ case "$src" in
   /dev/mmcblk0*) stop "Das laufende System liegt auf der Karte. Sie bleibt unverändert." ;;
 esac
 
+# Der Bootloader hat den Stick schon gewählt. Die Karte darf danach kommen,
+# auch wenn sie selbst Startdateien hat. Die Größe muss stehen, und die
+# Partitionen müssen fertig gelesen sein, bevor entschieden wird.
+wait_for_card() {
+  local disk waited size count prev stable part
+  disk=${CARD##*/}
+  say "Bitte eine SD-Karte einlegen."
+  while [ ! -b "$CARD" ]; do
+    mdev -s 2>/dev/null || true
+    sleep 1
+  done
+  waited=0
+  while [ "$waited" -lt 30 ]; do
+    mdev -s 2>/dev/null || true
+    size=$(cat "/sys/class/block/$disk/size" 2>/dev/null || echo 0)
+    case "$size" in
+      ''|*[!0-9]*) size=0 ;;
+    esac
+    if [ "$size" -gt 0 ]; then
+      break
+    fi
+    waited=$((waited + 1))
+    sleep 1
+  done
+  prev=-1
+  stable=0
+  waited=0
+  while [ "$waited" -lt 15 ]; do
+    mdev -s 2>/dev/null || true
+    count=0
+    for part in /sys/class/block/"$disk"/"$disk"p*; do
+      if [ -e "$part" ]; then
+        count=$((count + 1))
+      fi
+    done
+    if [ "$count" -eq "$prev" ]; then
+      stable=$((stable + 1))
+    else
+      stable=0
+    fi
+    prev=$count
+    if [ "$stable" -ge 2 ]; then
+      if [ "$count" -gt 0 ] || [ "$waited" -ge 4 ]; then
+        return 0
+      fi
+    fi
+    waited=$((waited + 1))
+    sleep 1
+  done
+}
+
+if [ ! -b "$CARD" ]; then
+  wait_for_card
+fi
+
 card=0
 boot=0
 identity=0
@@ -184,7 +241,7 @@ fi
 
 choice=$(screeno_decide "$card" "$boot" "$identity" "$layout" "$data_ok" "$fits" "$ver_found" "$ver_same")
 case "$choice" in
-  nocard) stop "Keine Karte im Gerät. Der Stick beschreibt nur die SD-Karte." ;;
+  nocard) stop "Die Karte ist nicht mehr im Gerät. Es wurde nichts geschrieben." ;;
   boot)
     if [ "$ver_same" -eq 1 ]; then
       stop "Die Karte hat schon diese Version. Sie bleibt unverändert."

@@ -1,4 +1,4 @@
-//! Bild für den HDMI-Ausgang. Der Ausgang bleibt 1920×1080, die Drehung
+//! Bild für den HDMI-Ausgang. Die Größe kommt vom Bildschirm, die Drehung
 //! übernimmt der Player. `contain` zeigt die Fassung vollständig und zentriert,
 //! der Rest bleibt schwarz.
 
@@ -111,7 +111,7 @@ pub fn compose_image(fb_w: u32, fb_h: u32, rotation: i32, fit: Fit, image: &Rgba
     orient(viewer, rotation)
 }
 
-/// `compose_text` zeichnet Ziffern, das Wort Screeno oder einen WLAN-Hinweis aufrecht in den HDMI-Puffer.
+/// `compose_text` zeichnet Ziffern, das Wort Screeno oder einen Hinweis aufrecht in den HDMI-Puffer.
 pub fn compose_text(fb_w: u32, fb_h: u32, rotation: i32, text: &str) -> Rgba {
     let rotation = normalize(rotation);
     let (vw, vh) = viewer_size(fb_w, fb_h, rotation);

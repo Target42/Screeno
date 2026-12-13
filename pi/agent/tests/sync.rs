@@ -12,7 +12,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use image::ImageEncoder;
 
 use screeno_agent::{Agent, Config};
-use screeno_device::{code, Identity, Playback, Screen, PLAYBACK_FILE};
+use screeno_device::{code, Identity, Playback, Screen, ScreenSize, PLAYBACK_FILE, SCREEN_FILE};
 
 const DEVICE_ID: &str = "11111111-1111-4111-8111-111111111111";
 const SECRET: &[u8] = b"12345678901234567890";
@@ -26,6 +26,8 @@ struct World {
     syncs: u32,
     medias: u32,
     png: Vec<u8>,
+    screen_width: u32,
+    screen_height: u32,
 }
 
 struct Temp {
@@ -53,6 +55,8 @@ fn pairs_then_downloads_and_keeps_the_loop_offline() {
         syncs: 0,
         medias: 0,
         png: png_bytes([10, 20, 30, 255]),
+        screen_width: 0,
+        screen_height: 0,
     }));
     let stop = Arc::new(AtomicBool::new(false));
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -63,8 +67,18 @@ fn pairs_then_downloads_and_keeps_the_loop_offline() {
         thread::spawn(move || serve(listener, world, stop))
     };
 
+    ScreenSize::store(
+        &dir.path.join(SCREEN_FILE),
+        ScreenSize::new(1080, 1920).unwrap(),
+    )
+    .unwrap();
     let mut agent = Agent::start(test_config(&dir.path, port)).unwrap();
     agent.tick().unwrap();
+    {
+        let seen = world.lock().unwrap();
+        assert_eq!(seen.screen_width, 1080);
+        assert_eq!(seen.screen_height, 1920);
+    }
     let playback = Playback::load(&dir.path.join(PLAYBACK_FILE))
         .unwrap()
         .unwrap();
@@ -131,6 +145,7 @@ fn test_config(data: &Path, port: u16) -> Config {
         data: data.to_path_buf(),
         unpaired_every: Duration::ZERO,
         paired_every: Duration::ZERO,
+        ready_every: Duration::ZERO,
         timeout: Duration::from_secs(2),
     }
 }
@@ -166,6 +181,16 @@ fn handle(mut stream: TcpStream, world: &Mutex<World>) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     let (head, _body) = read_http(&mut stream)?;
     let first = head.lines().next().unwrap_or("");
+    if let (Some(width), Some(height)) = (
+        header(&head, "X-Screen-Width"),
+        header(&head, "X-Screen-Height"),
+    ) {
+        if let (Ok(width), Ok(height)) = (width.parse::<u32>(), height.parse::<u32>()) {
+            let mut state = world.lock().unwrap();
+            state.screen_width = width;
+            state.screen_height = height;
+        }
+    }
     if first.starts_with("POST /v1/devices/hello") {
         world.lock().unwrap().hellos += 1;
         world.lock().unwrap().announced = true;
