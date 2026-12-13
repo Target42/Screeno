@@ -129,6 +129,8 @@ fi
 [ -s "$A/usr/share/screeno/board" ] || fail "Modell im System fehlt"
 [ "$(tr -d '[:space:]' < "$A/usr/share/screeno/board")" = "$board" ] || fail "System nennt ein anderes Modell"
 grep -q "^BOARD=${board}$" "$A/usr/share/screeno/build.env" || fail "BOARD fehlt"
+grep -E '^RELEASE=(0|[1-9][0-9]{0,3})(\.(0|[1-9][0-9]{0,3})){0,2}$' \
+  "$A/usr/share/screeno/build.env" || fail "Release fehlt"
 echo "ok boot"
 
 file "$A/usr/bin/screeno-agent" | grep -q 'ARM aarch64' || fail "Agent ist nicht aarch64"

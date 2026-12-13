@@ -18,10 +18,12 @@ import (
 
 func (s *Server) hello(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ID     string `json:"id"`
-		Secret string `json:"secret"`
-		Width  int    `json:"width"`
-		Height int    `json:"height"`
+		ID      string `json:"id"`
+		Secret  string `json:"secret"`
+		Width   int    `json:"width"`
+		Height  int    `json:"height"`
+		Version string `json:"version"`
+		Board   string `json:"board"`
 	}
 	if !decodeJSON(w, r, &body) {
 		return
@@ -50,7 +52,14 @@ func (s *Server) hello(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, s.deviceState(dev))
+	dev, err = s.noteSoftware(r, dev, body.Version, body.Board)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	state := s.deviceState(dev)
+	s.attachUpdate(dev, state)
+	writeJSON(w, http.StatusOK, state)
 }
 
 func (s *Server) sync(w http.ResponseWriter, r *http.Request) {
@@ -64,17 +73,21 @@ func (s *Server) sync(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
-	if dev.AccountID == "" {
-		writeJSON(w, http.StatusOK, s.deviceState(dev))
-		return
-	}
-	state := s.deviceState(dev)
-	orient, loc := playbackOf(dev)
-	state["timezone"] = loc.String()
-	if err := s.activeLoop(r, dev.AccountID, dev.GroupID, orient, loc, state); err != nil {
+	dev, err = s.noteSoftware(r, dev, "", "")
+	if err != nil {
 		internal(w, err)
 		return
 	}
+	state := s.deviceState(dev)
+	if dev.AccountID != "" {
+		orient, loc := playbackOf(dev)
+		state["timezone"] = loc.String()
+		if err := s.activeLoop(r, dev.AccountID, dev.GroupID, orient, loc, state); err != nil {
+			internal(w, err)
+			return
+		}
+	}
+	s.attachUpdate(dev, state)
 	writeJSON(w, http.StatusOK, state)
 }
 
@@ -314,6 +327,12 @@ func deviceJSON(dev store.Device, suggestion place.Place) map[string]any {
 	}
 	if dev.HasPair {
 		item["paired_at"] = jsonTime(dev.PairedAt)
+	}
+	if dev.SoftwareVersion != "" {
+		item["software_version"] = dev.SoftwareVersion
+	}
+	if dev.Board != "" {
+		item["board"] = dev.Board
 	}
 	return item
 }

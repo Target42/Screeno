@@ -16,7 +16,7 @@ import (
 
 func TestBootstrapAdminSkipsSetup(t *testing.T) {
 	t.Parallel()
-	ts, srv := startServer(t)
+	ts, srv, _ := startServer(t)
 	created, err := srv.BootstrapAdmin(context.Background(), "admin@example.de", "admin-passwort", "Plattform")
 	if err != nil {
 		t.Fatal(err)
@@ -319,7 +319,7 @@ func TestBrowserCustomerAds(t *testing.T) {
 
 func TestBrowserUploadsImageIntoLoop(t *testing.T) {
 	t.Parallel()
-	ts, srv := startServer(t)
+	ts, srv, _ := startServer(t)
 	if _, err := srv.BootstrapAdmin(context.Background(), "leitung@example.de", "admin-passwort", "Plattform"); err != nil {
 		t.Fatal(err)
 	}
@@ -483,7 +483,7 @@ func TestBrowserUploadsImageIntoLoop(t *testing.T) {
 
 func TestBrowserPlansWeekdaysWindowsAndPeriods(t *testing.T) {
 	t.Parallel()
-	ts, srv := startServer(t)
+	ts, srv, _ := startServer(t)
 	if _, err := srv.BootstrapAdmin(context.Background(), "leitung@example.de", "admin-passwort", "Plattform"); err != nil {
 		t.Fatal(err)
 	}

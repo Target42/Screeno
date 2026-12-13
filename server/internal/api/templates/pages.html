@@ -656,7 +656,7 @@
         <div class="table-wrap">
           <table>
             <thead>
-              <tr><th>Gerät</th><th>Gruppe</th><th>Bild</th><th>Ausrichtung</th><th>Stand</th></tr>
+              <tr><th>Gerät</th><th>Gruppe</th><th>Bild</th><th>Ausrichtung</th><th>Version</th><th>Stand</th></tr>
             </thead>
             <tbody>
               {{range .Devices}}
@@ -665,10 +665,11 @@
                 <td>{{if .Group}}{{.Group}}{{else}}—{{end}}</td>
                 <td>{{.Size}}</td>
                 <td>{{.Orientation}}</td>
+                <td>{{.Version}}</td>
                 <td>{{.Seen}}</td>
               </tr>
               {{else}}
-              <tr><td colspan="5" class="muted">Noch kein Gerät an diesem Konto.</td></tr>
+              <tr><td colspan="6" class="muted">Noch kein Gerät an diesem Konto.</td></tr>
               {{end}}
             </tbody>
           </table>

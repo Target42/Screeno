@@ -3,6 +3,7 @@
 // Kunden und die Plattform melden sich mit dem Cookie screeno_session an.
 // Die Seiten im Browser liegen unter /. Ein Gerät weist sich
 // mit den Headern X-Device-Id (UUID) und X-Device-Secret (Base32) aus.
+// X-Screeno-Version und X-Screeno-Board melden den laufenden Stand.
 //
 //	POST   /v1/accounts
 //	POST   /v1/sessions
@@ -38,6 +39,8 @@
 //	POST   /v1/pairings
 //	POST   /v1/devices/hello
 //	GET    /v1/sync
+//	GET    /v1/updates/{version}/{board}
+//	GET    /v1/updates/{version}/{board}/signature
 //	GET    /healthz
 package api
 
@@ -144,6 +147,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/pairings", s.pair)
 	mux.HandleFunc("POST /v1/devices/hello", s.hello)
 	mux.HandleFunc("GET /v1/sync", s.sync)
+	mux.HandleFunc("GET /v1/updates/{version}/{board}/signature", s.updateSignature)
+	mux.HandleFunc("GET /v1/updates/{version}/{board}", s.updatePackage)
 	return secureHeaders(logRequests(mux))
 }
 

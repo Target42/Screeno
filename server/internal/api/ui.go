@@ -88,6 +88,7 @@ type deviceRow struct {
 	Group       string
 	Orientation string
 	Size        string
+	Version     string
 	Seen        string
 }
 
@@ -482,6 +483,7 @@ func (s *Server) deviceRows(r *http.Request, accountID string) ([]deviceRow, err
 			Group:       names[dev.GroupID],
 			Orientation: orientationLabel(dev),
 			Size:        screenLabel(dev),
+			Version:     softwareLabel(dev),
 			Seen:        s.seenLabel(dev.LastSeen),
 		})
 	}
@@ -494,6 +496,20 @@ func (s *Server) seenLabel(t time.Time) string {
 		return "gerade erreichbar"
 	}
 	return "zuletzt " + t.In(schedule.Berlin()).Format("02.01.2006 15:04")
+}
+
+func softwareLabel(dev store.Device) string {
+	if dev.SoftwareVersion == "" {
+		return "—"
+	}
+	switch dev.Board {
+	case "pi4":
+		return dev.SoftwareVersion + " · Pi 4"
+	case "pi5":
+		return dev.SoftwareVersion + " · Pi 5"
+	default:
+		return dev.SoftwareVersion
+	}
 }
 
 func screenLabel(dev store.Device) string {

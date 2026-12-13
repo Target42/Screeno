@@ -273,7 +273,7 @@ func TestGroupWindows(t *testing.T) {
 	if at.Weekday() != time.Wednesday {
 		t.Fatalf("fixture is %s", at.Weekday())
 	}
-	ts, srv := startServer(t)
+	ts, srv, _ := startServer(t)
 	srv.SetClock(func() time.Time { return at })
 	user := newUser(t, ts.URL)
 	user.json(http.MethodPost, "/v1/accounts", map[string]string{
@@ -424,7 +424,7 @@ func TestDeviceLocation(t *testing.T) {
 	t.Parallel()
 	berlin := schedule.Berlin()
 	at := time.Date(2026, 11, 25, 12, 30, 0, 0, berlin)
-	ts, srv := startServer(t)
+	ts, srv, _ := startServer(t)
 	setClock(srv, at)
 	user := newUser(t, ts.URL)
 	user.json(http.MethodPost, "/v1/accounts", map[string]string{
@@ -757,6 +757,137 @@ type groupBody struct {
 	Name string `json:"name"`
 }
 
+func TestDeviceUpdateOffer(t *testing.T) {
+	t.Parallel()
+	ts, _, dir := startServer(t)
+	user := newUser(t, ts.URL)
+	user.json(http.MethodPost, "/v1/accounts", map[string]string{
+		"email": "update@example.de", "password": "geheimnis-1", "name": "Update",
+	}, nil, http.StatusCreated)
+
+	const running = "1.0"
+	const offered = "1.1"
+	id, secret := testDevice(t)
+	dev := deviceClient{t: t, base: ts.URL, id: id, secret: secret}
+	var hello struct {
+		PairingCode string `json:"pairing_code"`
+	}
+	dev.json(http.MethodPost, "/v1/devices/hello", map[string]any{
+		"id": id, "secret": secret, "version": running, "board": "pi5",
+	}, &hello, http.StatusOK)
+	user.json(http.MethodPost, "/v1/pairings", map[string]string{"code": hello.PairingCode}, nil, http.StatusOK)
+	found := findDevice(t, listDevices(t, user), id)
+	if found.SoftwareVersion != running || found.Board != "pi5" {
+		t.Fatalf("gemeldeter stand %+v", found)
+	}
+
+	var sync map[string]any
+	dev.json(http.MethodGet, "/v1/sync", nil, &sync, http.StatusOK)
+	if _, ok := sync["update"]; ok {
+		t.Fatalf("ohne angebot %+v", sync["update"])
+	}
+
+	writeOffer(t, dir, "pi5", offered, "geraet "+id+"\n")
+	dev.json(http.MethodGet, "/v1/sync", nil, &sync, http.StatusOK)
+	offer := updateObject(t, sync)
+	if offer["version"] != offered || offer["board"] != "pi5" || offer["immediate"] != false {
+		t.Fatalf("angebot %+v", offer)
+	}
+	pkgURL, _ := offer["url"].(string)
+	sigURL, _ := offer["signature_url"].(string)
+	if pkgURL != "/v1/updates/"+offered+"/pi5" || sigURL != pkgURL+"/signature" {
+		t.Fatalf("adressen %+v", offer)
+	}
+	if string(dev.bytes(http.MethodGet, pkgURL, http.StatusOK)) != "paket" {
+		t.Fatal("paket")
+	}
+	if string(dev.bytes(http.MethodGet, sigURL, http.StatusOK)) != "sig" {
+		t.Fatal("signatur")
+	}
+
+	otherID, otherSecret := testDevice(t)
+	other := deviceClient{t: t, base: ts.URL, id: otherID, secret: otherSecret, version: running, board: "pi5"}
+	other.json(http.MethodPost, "/v1/devices/hello", map[string]string{
+		"id": otherID, "secret": otherSecret,
+	}, nil, http.StatusOK)
+	var otherSync map[string]any
+	other.json(http.MethodGet, "/v1/sync", nil, &otherSync, http.StatusOK)
+	if _, ok := otherSync["update"]; ok {
+		t.Fatalf("anderes gerät %+v", otherSync["update"])
+	}
+	other.bytes(http.MethodGet, pkgURL, http.StatusNotFound)
+	resp, err := http.Get(ts.URL + pkgURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("ohne anmeldung %d", resp.StatusCode)
+	}
+
+	dev.version = "kein-stand"
+	dev.json(http.MethodGet, "/v1/sync", nil, &sync, http.StatusOK)
+	if updateObject(t, sync)["version"] != offered {
+		t.Fatal("ungültige version")
+	}
+	found = findDevice(t, listDevices(t, user), id)
+	if found.SoftwareVersion != running {
+		t.Fatalf("stand überschrieben %+v", found)
+	}
+
+	dev.version = offered
+	sync = map[string]any{}
+	dev.json(http.MethodGet, "/v1/sync", nil, &sync, http.StatusOK)
+	if _, ok := sync["update"]; ok {
+		t.Fatalf("bereits dieser stand %+v", sync["update"])
+	}
+
+	writeOffer(t, dir, "pi5", offered, "alle\nsofort\n")
+	other.json(http.MethodGet, "/v1/sync", nil, &otherSync, http.StatusOK)
+	if updateObject(t, otherSync)["immediate"] != true {
+		t.Fatalf("sofort %+v", otherSync["update"])
+	}
+
+	fourthID, fourthSecret := testDevice(t)
+	pi4 := deviceClient{t: t, base: ts.URL, id: fourthID, secret: fourthSecret, version: running, board: "pi4"}
+	pi4.json(http.MethodPost, "/v1/devices/hello", map[string]string{
+		"id": fourthID, "secret": fourthSecret,
+	}, nil, http.StatusOK)
+	var pi4Sync map[string]any
+	pi4.json(http.MethodGet, "/v1/sync", nil, &pi4Sync, http.StatusOK)
+	if _, ok := pi4Sync["update"]; ok {
+		t.Fatalf("pi4 %+v", pi4Sync["update"])
+	}
+}
+
+func updateObject(t *testing.T, sync map[string]any) map[string]any {
+	t.Helper()
+	offer, ok := sync["update"].(map[string]any)
+	if !ok {
+		t.Fatalf("update fehlt: %+v", sync)
+	}
+	return offer
+}
+
+func writeOffer(t *testing.T, dir, board, version, audience string) {
+	t.Helper()
+	updates := filepath.Join(dir, "updates")
+	if err := os.MkdirAll(updates, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	name := "screeno-" + version + "-" + board + "-update.img.zst"
+	if err := os.WriteFile(filepath.Join(updates, name), []byte("paket"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(updates, name+".sig"), []byte("sig"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	text := "stand " + version + "\n" + audience
+	if err := os.WriteFile(filepath.Join(updates, board+".angebot"), []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 type pairBody struct {
 	DeviceID string `json:"device_id"`
 	GroupID  string `json:"group_id"`
@@ -775,15 +906,17 @@ type placeBody struct {
 }
 
 type deviceView struct {
-	ID           string     `json:"id"`
-	GroupID      string     `json:"group_id"`
-	Orientation  string     `json:"orientation"`
-	Rotation     int        `json:"rotation_degrees"`
-	BottomEdge   string     `json:"bottom_edge"`
-	ScreenWidth  int        `json:"screen_width"`
-	ScreenHeight int        `json:"screen_height"`
-	Location     *placeBody `json:"location"`
-	Suggested    *placeBody `json:"suggested_location"`
+	ID              string     `json:"id"`
+	GroupID         string     `json:"group_id"`
+	Orientation     string     `json:"orientation"`
+	Rotation        int        `json:"rotation_degrees"`
+	BottomEdge      string     `json:"bottom_edge"`
+	ScreenWidth     int        `json:"screen_width"`
+	ScreenHeight    int        `json:"screen_height"`
+	SoftwareVersion string     `json:"software_version"`
+	Board           string     `json:"board"`
+	Location        *placeBody `json:"location"`
+	Suggested       *placeBody `json:"suggested_location"`
 }
 
 type playBody struct {
@@ -937,12 +1070,14 @@ func (u *userClient) upload(name string, data []byte, out any, status int) {
 }
 
 type deviceClient struct {
-	t      *testing.T
-	base   string
-	id     string
-	secret string
-	width  int
-	height int
+	t       *testing.T
+	base    string
+	id      string
+	secret  string
+	width   int
+	height  int
+	version string
+	board   string
 }
 
 func (d deviceClient) json(method, p string, in any, out any, status int) {
@@ -977,6 +1112,12 @@ func (d deviceClient) do(method, p string, in any, status int) []byte {
 		req.Header.Set("X-Screen-Width", strconv.Itoa(d.width))
 		req.Header.Set("X-Screen-Height", strconv.Itoa(d.height))
 	}
+	if d.version != "" {
+		req.Header.Set("X-Screeno-Version", d.version)
+	}
+	if d.board != "" {
+		req.Header.Set("X-Screeno-Board", d.board)
+	}
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -997,11 +1138,11 @@ func (d deviceClient) do(method, p string, in any, status int) []byte {
 
 func start(t *testing.T) *httptest.Server {
 	t.Helper()
-	ts, _ := startServer(t)
+	ts, _, _ := startServer(t)
 	return ts
 }
 
-func startServer(t *testing.T) (*httptest.Server, *api.Server) {
+func startServer(t *testing.T) (*httptest.Server, *api.Server, string) {
 	t.Helper()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "test.db"))
@@ -1012,7 +1153,7 @@ func startServer(t *testing.T) (*httptest.Server, *api.Server) {
 	srv := api.New(st, dir)
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
-	return ts, srv
+	return ts, srv, dir
 }
 
 func postHello(t *testing.T, base, id, secret string) int {

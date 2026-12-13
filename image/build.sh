@@ -384,6 +384,7 @@ customize() {
     > "$SYS/etc/screeno/environment"
   chmod 644 "$SYS/etc/screeno/environment"
   cat > "$SYS/usr/share/screeno/build.env" <<EOF
+RELEASE=$release
 GIT=$sha
 BASE=$BASE_NAME
 SERVER=$SCREENO_SERVER
@@ -514,6 +515,7 @@ apply_board() {
   fi
   printf '%s\n' "$board" > "$BOOT/screeno.board"
   cat > "$SYS/usr/share/screeno/build.env" <<EOF
+RELEASE=$release
 GIT=$sha
 BASE=$BASE_NAME
 SERVER=$SCREENO_SERVER
@@ -529,12 +531,12 @@ pack_board() {
   local board=$1
   echo "Packe das Update für $board und prüfe das Image"
   dd if="$IMG" of="$WORK/system-a.img" bs=512 skip="$SYSTEM_A_START" count="$SYSTEM_SECTORS" status=none
-  zstd -T0 -16 -f "$WORK/system-a.img" -o "$OUT/screeno-$sha-$board-update.img.zst"
+  zstd -T0 -16 -f "$WORK/system-a.img" -o "$OUT/screeno-$release-$board-update.img.zst"
   rm -f "$WORK/system-a.img"
-  openssl dgst -sha256 -sign "$KEY" -out "$OUT/screeno-$sha-$board-update.img.zst.sig" \
-    "$OUT/screeno-$sha-$board-update.img.zst"
-  bash "$ROOT/image/check.sh" "$IMG" "$OUT/screeno-$sha-$board-update.img.zst" \
-    "$OUT/screeno-$sha-$board-update.img.zst.sig"
+  openssl dgst -sha256 -sign "$KEY" -out "$OUT/screeno-$release-$board-update.img.zst.sig" \
+    "$OUT/screeno-$release-$board-update.img.zst"
+  bash "$ROOT/image/check.sh" "$IMG" "$OUT/screeno-$release-$board-update.img.zst" \
+    "$OUT/screeno-$release-$board-update.img.zst.sig"
   xz -T0 -6 -c "$IMG" > "$OUT/screeno-$sha-$board.img.xz"
   openssl dgst -sha256 -sign "$KEY" -out "$OUT/screeno-$sha-$board.img.xz.sig" \
     "$OUT/screeno-$sha-$board.img.xz"
@@ -612,7 +614,23 @@ sync
 detach_one "$base_loop"
 rm -f "$WORK/base.img"
 
+# image/release ist die Nummer, die Menschen und Geräte sehen. 1.0 oder 1.2.3.
+read_release() {
+  local file=$ROOT/image/release raw
+  if [ ! -f "$file" ]; then
+    echo "Release fehlt: image/release" >&2
+    exit 1
+  fi
+  raw=$(tr -d '[:space:]' < "$file")
+  if ! printf '%s\n' "$raw" | grep -Eq '^(0|[1-9][0-9]{0,3})(\.(0|[1-9][0-9]{0,3})){0,2}$'; then
+    echo "Release muss eine Nummer wie 1.0 oder 1.2.3 sein, nicht: $raw" >&2
+    exit 1
+  fi
+  printf '%s\n' "$raw"
+}
+
 sha=$(git -C "$ROOT" rev-parse --short=12 HEAD)
+release=$(read_release)
 customize "$sha"
 prepare_boot
 stash_dtbs
