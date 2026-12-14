@@ -91,6 +91,7 @@ toks=(
   ro
   vt.global_cursor_default=0
   logo.nologo
+  cfg80211.ieee80211_regdom=DE
 )
 if [ -f "$A/etc/screeno/debug" ]; then
   toks+=(console=tty1)
@@ -141,6 +142,8 @@ file "$A/usr/bin/screeno-player" | grep -q 'ARM aarch64' || fail "Player ist nic
   || fail "WLAN-Verbindungen liegen nicht auf der Datenpartition"
 grep -q '^address=/#/10.42.0.1$' "$A/etc/NetworkManager/dnsmasq-shared.d/screeno.conf" \
   || fail "Einrichtungsseite bekommt keine Namensauflösung"
+grep -q '^wifi.country=DE$' "$A/etc/NetworkManager/conf.d/wifi-country.conf" \
+  || fail "WLAN-Land ist nicht DE"
 [ -x "$A/usr/bin/nmcli" ] || fail "NetworkManager fehlt"
 if [ ! -x "$A/usr/sbin/iw" ] && [ ! -x "$A/usr/bin/iw" ]; then
   fail "iw fehlt"

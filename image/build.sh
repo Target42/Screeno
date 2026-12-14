@@ -270,7 +270,9 @@ rewrite_cmdline() {
   fi
   line=$(printf '%s' "$line" | sed -E 's/init=[^ ]+//g; s/root=[^ ]+/root=PARTUUID='"$DISK_ID"'-02/')
   local tok
-  local -a toks=(ro vt.global_cursor_default=0 logo.nologo)
+  # cfg80211 sitzt fest im Kernel. Ohne Land bleibt das Funkmodul in der
+  # Welt-Regulierung und darf keinen Zugangspunkt öffnen.
+  local -a toks=(ro vt.global_cursor_default=0 logo.nologo cfg80211.ieee80211_regdom=DE)
   if debug_on; then
     toks+=(console=tty1)
   else
@@ -448,6 +450,9 @@ EOF
   ln -sfn /var/lib/screeno/nm "$SYS/etc/NetworkManager/system-connections"
   install -m 0644 "$ROOT/image/nm/screeno.conf" \
     "$SYS/etc/NetworkManager/dnsmasq-shared.d/screeno.conf"
+  install -d -m 0755 "$SYS/etc/NetworkManager/conf.d"
+  install -m 0644 "$ROOT/image/nm/wifi-country.conf" \
+    "$SYS/etc/NetworkManager/conf.d/wifi-country.conf"
 
   printf '#!/bin/sh\nexit 101\n' > "$SYS/usr/sbin/policy-rc.d"
   chmod 755 "$SYS/usr/sbin/policy-rc.d"
