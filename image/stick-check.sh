@@ -80,6 +80,10 @@ grep -q 'nicht in einem Ordner' "$DIR/Liesmich.txt" || fail "Liesmich sagt nicht
 grep -q 'ohne SD-Karte' "$DIR/Liesmich.txt" || fail "Liesmich sagt nicht, ohne Karte zu starten"
 grep -q 'Karte einzulegen' "$DIR/Liesmich.txt" || fail "Liesmich fordert nicht zum Einlegen auf"
 grep -q 'Bitte eine SD-Karte einlegen.' "$DIR/screeno/write.sh" || fail "Aufforderung auf dem Bildschirm fehlt"
+if grep -q '> /dev/console' "$DIR/screeno/write.sh" \
+  || grep -q '> /dev/tty1' "$DIR/screeno/write.sh"; then
+  fail "Meldungen gehen an mehrere Geräte und erscheinen doppelt"
+fi
 grep -q 'Kopplung und Daten bleiben.' "$DIR/screeno/write.sh" || fail "Versionswechsel löscht die Kopplung"
 echo "ok dateien"
 
@@ -127,6 +131,10 @@ case "$init_line" in
 esac
 init_body=$(tar -xOf "$DIR/localhost.apkovl.tar.gz" sbin/screeno-init)
 grep -q 'exec /bin/busybox init' <<< "$init_body" || fail "screeno-init startet BusyBox nicht"
+start_body=$(tar -xOf "$DIR/localhost.apkovl.tar.gz" etc/local.d/screeno.start)
+if grep -q '> /dev/console' <<< "$start_body" || grep -q '> /dev/tty1' <<< "$start_body"; then
+  fail "Startmeldung geht an mehrere Geräte und erscheint doppelt"
+fi
 inittab=$(tar -xOf "$DIR/localhost.apkovl.tar.gz" etc/inittab)
 grep -q 'openrc default' <<< "$inittab" || fail "OpenRC startet nicht"
 if grep -q getty <<< "$inittab"; then

@@ -2,9 +2,17 @@
 # Startet das Schreiben, sobald der Stick eingehängt ist.
 set -eu
 
+# cmdline setzt console=tty1. Konsole und Standardausgabe sind dann
+# derselbe Bildschirm, ein zweites Schreiben wiederholt die Zeile.
+if [ -w /dev/tty1 ]; then
+  screen=/dev/tty1
+elif [ -w /dev/console ]; then
+  screen=/dev/console
+else
+  screen=/dev/stdout
+fi
 say() {
-  printf '%s\n' "$1"
-  printf '%s\n' "$1" > /dev/tty1 2>/dev/null || true
+  printf '%s\n' "$1" > "$screen" 2>/dev/null || printf '%s\n' "$1"
 }
 hold() {
   while true; do

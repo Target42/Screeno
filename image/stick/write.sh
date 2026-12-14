@@ -21,18 +21,25 @@ hold() {
     sleep 3600
   done
 }
+# cmdline setzt console=tty1. Die Konsole und die Standardausgabe sind
+# dann derselbe Bildschirm. Ein zweites Schreiben wiederholt jede Zeile.
+# Der Fortschritt fällt dabei nicht auf, weil der Wagenrücklauf sie überdeckt.
+if [ -w /dev/tty1 ]; then
+  screen=/dev/tty1
+elif [ -w /dev/console ]; then
+  screen=/dev/console
+else
+  screen=/dev/stdout
+fi
 say() {
-  printf '%s\n' "$1"
-  printf '%s\n' "$1" > /dev/tty1 2>/dev/null || true
-  printf '%s\n' "$1" > /dev/console 2>/dev/null || true
+  printf '%s\n' "$1" > "$screen" 2>/dev/null || printf '%s\n' "$1"
 }
 show_progress() {
-  printf '\rGeschrieben: %s %%   ' "$1" > /dev/tty1 2>/dev/null || true
-  printf '\rGeschrieben: %s %%   ' "$1" > /dev/console 2>/dev/null || true
+  printf '\rGeschrieben: %s %%   ' "$1" > "$screen" 2>/dev/null \
+    || printf '\rGeschrieben: %s %%   ' "$1"
 }
 end_progress() {
-  printf '\n' > /dev/tty1 2>/dev/null || true
-  printf '\n' > /dev/console 2>/dev/null || true
+  printf '\n' > "$screen" 2>/dev/null || printf '\n'
 }
 watch_progress() {
   local before now bytes pct shown
