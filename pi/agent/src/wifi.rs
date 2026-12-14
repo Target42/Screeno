@@ -422,24 +422,6 @@ impl Radio for LinuxRadio {
                     AP_SSID,
                 ],
             )?;
-            run(
-                "nmcli",
-                &[
-                    "connection",
-                    "modify",
-                    AP_NAME,
-                    "802-11-wireless.mode",
-                    "ap",
-                    "802-11-wireless.band",
-                    "bg",
-                    "ipv4.method",
-                    "shared",
-                    "ipv6.method",
-                    "disabled",
-                    "802-11-wireless-security.key-mgmt",
-                    "none",
-                ],
-            )?;
         }
         run(
             "nmcli",
@@ -449,8 +431,29 @@ impl Radio for LinuxRadio {
                 AP_NAME,
                 "connection.interface-name",
                 &iface,
+                "802-11-wireless.mode",
+                "ap",
+                "802-11-wireless.band",
+                "bg",
+                "ipv4.method",
+                "shared",
+                "ipv6.method",
+                "disabled",
             ],
         )?;
+        // key-mgmt none legt bei NetworkManager ein WEP-Netz an. Der
+        // Zugangspunkt verlangt dann einen Schlüssel und kommt nicht hoch.
+        // Ein gespeichertes Profil von früher wird hier mit bereinigt.
+        let _ = run(
+            "nmcli",
+            &[
+                "connection",
+                "modify",
+                AP_NAME,
+                "remove",
+                "802-11-wireless-security",
+            ],
+        );
         run("nmcli", &["--wait", "20", "connection", "up", AP_NAME])?;
         Ok(())
     }
