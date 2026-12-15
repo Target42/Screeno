@@ -286,10 +286,33 @@ prepare_stick_boot() {
   fi
 }
 
+# Release und Zeitpunkt liegen neben der Kartendatei. Fehlt die Datei und
+# der Commit ist derselbe, entstehen sie aus image/release und Git.
+read_stand() {
+  local sha=$1 file head raw
+  file=$OUT/screeno-$sha.stand
+  if [ ! -f "$file" ]; then
+    head=$(git -C "$ROOT" rev-parse --short=12 HEAD)
+    if [ "$head" != "$sha" ]; then
+      echo "Stand zur Version $sha fehlt: $file" >&2
+      exit 1
+    fi
+    raw=$(tr -d '[:space:]' < "$ROOT/image/release")
+    built=$(git -C "$ROOT" log -1 --format=%cI | tr -d '[:space:]')
+    printf '%s\n%s\n' "$raw" "$built" > "$file"
+  fi
+  release=$(sed -n '1p' "$file" | tr -d '[:space:]')
+  built=$(sed -n '2p' "$file" | tr -d '[:space:]')
+  if [ -z "$release" ] || [ -z "$built" ]; then
+    echo "Stand in $file ist unvollständig." >&2
+    exit 1
+  fi
+}
+
 assemble_stick() {
   local board=$1
   local card=$2
-  local base sha sig pub card_bytes want got stick f
+  local base sha sig pub card_bytes want got stick f release built
   board_ok "$board" || exit 1
   card=$(cd "$(dirname "$card")" && pwd)/$(basename "$card")
   base=$(basename "$card")
@@ -377,6 +400,9 @@ assemble_stick() {
   install -m 0644 "$ROOT/image/stick/Liesmich.txt" "$TREE/Liesmich.txt"
   printf '\n%s\n' "Dieses Image ist für den $(board_label "$board")." >> "$TREE/Liesmich.txt"
   printf '%s\n' "$board" > "$TREE/screeno.board"
+  read_stand "$sha"
+  printf '%s\n' "$release" > "$TREE/screeno.release"
+  printf '%s\n' "$built" > "$TREE/screeno.built"
   cp "$card" "$TREE/screeno.img.xz"
   cp "$sig" "$TREE/screeno.img.xz.sig"
   cp "$pub" "$TREE/screeno.pub"

@@ -23,7 +23,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const deviceCols = `id, secret, account_id, group_id, last_seen_at, paired_at, created_at, orientation, bottom_edge, address, latitude, longitude, timezone, screen_width, screen_height, software_version, board`
+const deviceCols = `id, secret, account_id, group_id, last_seen_at, paired_at, created_at, orientation, bottom_edge, address, latitude, longitude, timezone, screen_width, screen_height, software_version, board, software_built`
 
 const accountCols = `id, email, name, role, created_at, address, latitude, longitude, timezone`
 
@@ -99,6 +99,7 @@ type Device struct {
 	ScreenHeight    int
 	SoftwareVersion string
 	Board           string
+	SoftwareBuilt   string
 }
 
 // Media ist ein gespeichertes Bild. PortraitPath ist leer, wenn es keine Hochkantfassung gibt.
@@ -217,6 +218,11 @@ func migrate(db *sql.DB) error {
 	}
 	if version < 8 {
 		if err := migrateV8(db); err != nil {
+			return err
+		}
+	}
+	if version < 9 {
+		if err := migrateV9(db); err != nil {
 			return err
 		}
 	}
@@ -357,6 +363,24 @@ func migrateV6(db *sql.DB) error {
 	for _, stmt := range stmts {
 		if _, err := tx.Exec(stmt); err != nil {
 			return fmt.Errorf("migrate v6: %w", err)
+		}
+	}
+	return tx.Commit()
+}
+
+func migrateV9(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmts := []string{
+		`ALTER TABLE devices ADD COLUMN software_built TEXT NOT NULL DEFAULT ''`,
+		`INSERT INTO schema_migrations (version) VALUES (9)`,
+	}
+	for _, stmt := range stmts {
+		if _, err := tx.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate v9: %w", err)
 		}
 	}
 	return tx.Commit()
@@ -915,26 +939,29 @@ func (s *Store) touch(ctx context.Context, d Device, secret string, now time.Tim
 	return d, nil
 }
 
-// SetSoftware merkt den Stand, der auf dem Gerät läuft, und das Modell.
+// SetSoftware merkt den Stand, der auf dem Gerät läuft, das Modell und den Zeitpunkt.
 // Ein leeres Feld bleibt unverändert.
-func (s *Store) SetSoftware(ctx context.Context, id, version, board string) error {
-	switch {
-	case version != "" && board != "":
-		_, err := s.db.ExecContext(ctx,
-			`UPDATE devices SET software_version = ?, board = ? WHERE id = ?`,
-			version, board, id)
-		return err
-	case version != "":
-		_, err := s.db.ExecContext(ctx,
-			`UPDATE devices SET software_version = ? WHERE id = ?`, version, id)
-		return err
-	case board != "":
-		_, err := s.db.ExecContext(ctx,
-			`UPDATE devices SET board = ? WHERE id = ?`, board, id)
-		return err
-	default:
+func (s *Store) SetSoftware(ctx context.Context, id, version, board, built string) error {
+	sets := make([]string, 0, 3)
+	args := make([]any, 0, 4)
+	if version != "" {
+		sets = append(sets, "software_version = ?")
+		args = append(args, version)
+	}
+	if board != "" {
+		sets = append(sets, "board = ?")
+		args = append(args, board)
+	}
+	if built != "" {
+		sets = append(sets, "software_built = ?")
+		args = append(args, built)
+	}
+	if len(sets) == 0 {
 		return nil
 	}
+	args = append(args, id)
+	_, err := s.db.ExecContext(ctx, `UPDATE devices SET `+strings.Join(sets, ", ")+` WHERE id = ?`, args...)
+	return err
 }
 
 // SetScreenSize merkt die gemeldete Bildgröße. Die Ausrichtung bleibt unberührt.
@@ -1240,7 +1267,7 @@ func scanDevice(sc scanner) (Device, error) {
 	var screenWidth, screenHeight sql.NullInt64
 	err := sc.Scan(&d.ID, &d.Secret, &account, &group, &last, &paired, &created,
 		&d.Orientation, &bottom, &address, &latitude, &longitude, &timezone,
-		&screenWidth, &screenHeight, &d.SoftwareVersion, &d.Board)
+		&screenWidth, &screenHeight, &d.SoftwareVersion, &d.Board, &d.SoftwareBuilt)
 	if err != nil {
 		return Device{}, err
 	}

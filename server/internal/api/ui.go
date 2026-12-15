@@ -502,14 +502,26 @@ func softwareLabel(dev store.Device) string {
 	if dev.SoftwareVersion == "" {
 		return "—"
 	}
+	label := dev.SoftwareVersion
+	if when := builtLabel(dev.SoftwareBuilt); when != "" {
+		label += " vom " + when
+	}
 	switch dev.Board {
 	case "pi4":
-		return dev.SoftwareVersion + " · Pi 4"
+		return label + " · Pi 4"
 	case "pi5":
-		return dev.SoftwareVersion + " · Pi 5"
+		return label + " · Pi 5"
 	default:
-		return dev.SoftwareVersion
+		return label
 	}
+}
+
+func builtLabel(raw string) string {
+	t, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return ""
+	}
+	return t.Format("02.01.2006 15:04")
 }
 
 func screenLabel(dev store.Device) string {

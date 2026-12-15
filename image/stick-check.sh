@@ -71,7 +71,8 @@ case " $cmdline " in
 esac
 for f in boot/vmlinuz-rpi boot/initramfs-rpi boot/modloop-rpi \
   apks/.boot_repository \
-  screeno.img.xz screeno.img.xz.sig screeno.pub screeno.img.size screeno.version screeno.board \
+  screeno.img.xz screeno.img.xz.sig screeno.pub screeno.img.size screeno.version screeno.release \
+  screeno.built screeno.board \
   screeno/write.sh screeno/decide.sh localhost.apkovl.tar.gz usercfg.txt Liesmich.txt; do
   [ -f "$DIR/$f" ] || fail "$f fehlt"
 done
@@ -96,6 +97,12 @@ esac
 . "$ROOT/image/stick/decide.sh"
 stamp=$(screeno_xz_version "$DIR/screeno.img.xz" || true)
 [ "$stamp" = "$ver" ] || fail "Version im Abbild weicht ab"
+rel=$(tr -d '[:space:]' < "$DIR/screeno.release")
+built=$(tr -d '[:space:]' < "$DIR/screeno.built")
+printf '%s\n' "$rel" | grep -Eq '^(0|[1-9][0-9]{0,3})(\.(0|[1-9][0-9]{0,3})){0,2}$' \
+  || fail "Release fehlt"
+printf '%s\n' "$built" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(Z|[+-][0-9]{2}:[0-9]{2})$' \
+  || fail "Zeitpunkt fehlt"
 want=$((TOTAL_SECTORS * 512))
 got=$(tr -d '[:space:]' < "$DIR/screeno.img.size")
 [ "$got" = "$want" ] || fail "Größe $got, erwartet $want"

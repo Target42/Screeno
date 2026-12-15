@@ -11,11 +11,12 @@ import (
 	"screeno/server/internal/update"
 )
 
-func (s *Server) noteSoftware(r *http.Request, dev store.Device, bodyVersion, bodyBoard string) (store.Device, error) {
+func (s *Server) noteSoftware(r *http.Request, dev store.Device, bodyVersion, bodyBoard, bodyBuilt string) (store.Device, error) {
 	rawVersion := firstText(r.Header.Get("X-Screeno-Version"), bodyVersion)
 	rawBoard := firstText(r.Header.Get("X-Screeno-Board"), bodyBoard)
-	nextVersion, nextBoard := dev.SoftwareVersion, dev.Board
-	setVersion, setBoard := "", ""
+	rawBuilt := firstText(r.Header.Get("X-Screeno-Built"), bodyBuilt)
+	nextVersion, nextBoard, nextBuilt := dev.SoftwareVersion, dev.Board, dev.SoftwareBuilt
+	setVersion, setBoard, setBuilt := "", "", ""
 	if rawVersion != "" {
 		if version, ok := update.CanonicalVersion(rawVersion); ok && version != dev.SoftwareVersion {
 			nextVersion = version
@@ -28,14 +29,21 @@ func (s *Server) noteSoftware(r *http.Request, dev store.Device, bodyVersion, bo
 			setBoard = board
 		}
 	}
-	if setVersion == "" && setBoard == "" {
+	if rawBuilt != "" {
+		if built, ok := update.CanonicalBuilt(rawBuilt); ok && built != dev.SoftwareBuilt {
+			nextBuilt = built
+			setBuilt = built
+		}
+	}
+	if setVersion == "" && setBoard == "" && setBuilt == "" {
 		return dev, nil
 	}
-	if err := s.store.SetSoftware(r.Context(), dev.ID, setVersion, setBoard); err != nil {
+	if err := s.store.SetSoftware(r.Context(), dev.ID, setVersion, setBoard, setBuilt); err != nil {
 		return dev, err
 	}
 	dev.SoftwareVersion = nextVersion
 	dev.Board = nextBoard
+	dev.SoftwareBuilt = nextBuilt
 	return dev, nil
 }
 

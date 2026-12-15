@@ -193,6 +193,14 @@ stick_ver=$(tr -d '[:space:]' < "$root/screeno.version")
 if ! is_version "$stick_ver"; then
   stop "Die Version auf dem Stick fehlt."
 fi
+stick_release=
+stick_built=
+if [ -f "$root/screeno.release" ]; then
+  stick_release=$(tr -d '[:space:]' < "$root/screeno.release")
+fi
+if [ -f "$root/screeno.built" ]; then
+  stick_built=$(tr -d '[:space:]' < "$root/screeno.built")
+fi
 # Die Marke im Abbild gilt. Eine ältere Versionsdatei daneben verdeckt sie nicht.
 if xz_ver=$(screeno_xz_version "$root/screeno.img.xz" || true); then
   if is_version "$xz_ver"; then
@@ -271,8 +279,14 @@ ver_found=0
 ver_same=0
 ver_part=2
 boot_ver=
+boot_release=
+boot_built=
 env_ver=
+env_release=
+env_built=
 card_ver=
+card_release=
+card_built=
 if [ -b "$CARD" ]; then
   card=1
   disk=$(screeno_disk_id "$CARD")
@@ -313,6 +327,12 @@ if [ -b "$CARD" ]; then
   if [ -n "$p1_dir" ] && [ -f "$p1_dir/screeno.version" ]; then
     boot_ver=$(tr -d '[:space:]' < "$p1_dir/screeno.version")
   fi
+  if [ -n "$p1_dir" ] && [ -f "$p1_dir/screeno.release" ]; then
+    boot_release=$(tr -d '[:space:]' < "$p1_dir/screeno.release")
+  fi
+  if [ -n "$p1_dir" ] && [ -f "$p1_dir/screeno.built" ]; then
+    boot_built=$(tr -d '[:space:]' < "$p1_dir/screeno.built")
+  fi
   if [ -n "$p1_dir" ] && [ -f "$p1_dir/screeno.slot" ]; then
     case "$(tr -d '[:space:]' < "$p1_dir/screeno.slot")" in
       B) ver_part=3 ;;
@@ -340,6 +360,10 @@ if [ -b "$CARD" ]; then
     if [ "$n" -eq "$ver_part" ] && [ -n "$dir" ] && [ -f "$dir/usr/share/screeno/build.env" ]; then
       env_ver=$(awk -F= '$1=="GIT" { gsub(/[[:space:]]/, "", $2); print $2; exit }' \
         "$dir/usr/share/screeno/build.env")
+      env_release=$(awk -F= '$1=="RELEASE" { gsub(/[[:space:]]/, "", $2); print $2; exit }' \
+        "$dir/usr/share/screeno/build.env")
+      env_built=$(awk -F= '$1=="BUILT" { gsub(/[[:space:]]/, "", $2); print $2; exit }' \
+        "$dir/usr/share/screeno/build.env")
     fi
     if [ "$owned" -eq 1 ]; then
       umount "$mnt" || true
@@ -362,12 +386,21 @@ if [ -b "$CARD" ]; then
       ver_same=1
     fi
   fi
+  if screeno_release_ok "$env_release"; then
+    card_release=$env_release
+    card_built=$env_built
+  elif screeno_release_ok "$boot_release"; then
+    card_release=$boot_release
+    card_built=$boot_built
+  fi
 fi
 
+stick_label=$(screeno_stand_label "$stick_release" "$stick_built" "$stick_ver")
 if [ "$ver_found" -eq 1 ]; then
-  say "Stick $stick_ver, Karte $card_ver."
+  card_label=$(screeno_stand_label "$card_release" "$card_built" "$card_ver")
+  say "Stick $stick_label, Karte $card_label."
 else
-  say "Stick $stick_ver, Karte ohne Version."
+  say "Stick $stick_label, Karte ohne Version."
 fi
 choice=$(screeno_decide "$card" "$boot" "$identity" "$layout" "$data_ok" "$fits" "$ver_found" "$ver_same")
 case "$choice" in

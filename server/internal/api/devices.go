@@ -24,6 +24,7 @@ func (s *Server) hello(w http.ResponseWriter, r *http.Request) {
 		Height  int    `json:"height"`
 		Version string `json:"version"`
 		Board   string `json:"board"`
+		Built   string `json:"built"`
 	}
 	if !decodeJSON(w, r, &body) {
 		return
@@ -52,7 +53,7 @@ func (s *Server) hello(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
-	dev, err = s.noteSoftware(r, dev, body.Version, body.Board)
+	dev, err = s.noteSoftware(r, dev, body.Version, body.Board, body.Built)
 	if err != nil {
 		internal(w, err)
 		return
@@ -73,7 +74,7 @@ func (s *Server) sync(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
-	dev, err = s.noteSoftware(r, dev, "", "")
+	dev, err = s.noteSoftware(r, dev, "", "", "")
 	if err != nil {
 		internal(w, err)
 		return
@@ -333,6 +334,9 @@ func deviceJSON(dev store.Device, suggestion place.Place) map[string]any {
 	}
 	if dev.Board != "" {
 		item["board"] = dev.Board
+	}
+	if dev.SoftwareBuilt != "" {
+		item["software_built"] = dev.SoftwareBuilt
 	}
 	return item
 }

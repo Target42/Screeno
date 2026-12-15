@@ -90,6 +90,18 @@ func TestReleaseNumber(t *testing.T) {
 	}
 }
 
+func TestBuiltInstant(t *testing.T) {
+	got, ok := CanonicalBuilt("  2026-12-15T20:15:03+01:00\n")
+	if !ok || got != "2026-12-15T20:15:03+01:00" {
+		t.Fatalf("%q %v", got, ok)
+	}
+	for _, raw := range []string{"", "2026-12-15", "gestern", "0123456789ab", "2019-01-01T00:00:00Z"} {
+		if _, ok := CanonicalBuilt(raw); ok {
+			t.Fatalf("%q gilt als Zeitpunkt", raw)
+		}
+	}
+}
+
 func TestMissingAngebotOffersNothing(t *testing.T) {
 	_, ok, err := ForDevice(t.TempDir(), "pi5", "1.0", deviceA)
 	if err != nil || ok {

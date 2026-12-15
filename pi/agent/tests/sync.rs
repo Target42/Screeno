@@ -28,6 +28,10 @@ struct World {
     png: Vec<u8>,
     screen_width: u32,
     screen_height: u32,
+    version: String,
+    board: String,
+    built: String,
+    hello_body: String,
 }
 
 struct Temp {
@@ -57,6 +61,10 @@ fn pairs_then_downloads_and_keeps_the_loop_offline() {
         png: png_bytes([10, 20, 30, 255]),
         screen_width: 0,
         screen_height: 0,
+        version: String::new(),
+        board: String::new(),
+        built: String::new(),
+        hello_body: String::new(),
     }));
     let stop = Arc::new(AtomicBool::new(false));
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -147,6 +155,7 @@ fn test_config(data: &Path, port: u16) -> Config {
         paired_every: Duration::ZERO,
         ready_every: Duration::ZERO,
         timeout: Duration::from_secs(2),
+        build_env: data.join("build.env"),
     }
 }
 
@@ -177,10 +186,76 @@ fn serve(listener: TcpListener, world: Arc<Mutex<World>>, stop: Arc<AtomicBool>)
     }
 }
 
+#[test]
+fn reports_release_and_when_it_was_built() {
+    let dir = temp_dir();
+    Identity::new(DEVICE_ID, SECRET)
+        .unwrap()
+        .save(&dir.path.join("device.json"))
+        .unwrap();
+    std::fs::write(
+        dir.path.join("build.env"),
+        "RELEASE=1.0\nGIT=abcdef123456\nBUILT=2026-12-15T20:15:03+01:00\nBOARD=pi5\n",
+    )
+    .unwrap();
+
+    let world = Arc::new(Mutex::new(World {
+        announced: false,
+        paired: false,
+        hellos: 0,
+        syncs: 0,
+        medias: 0,
+        png: Vec::new(),
+        screen_width: 0,
+        screen_height: 0,
+        version: String::new(),
+        board: String::new(),
+        built: String::new(),
+        hello_body: String::new(),
+    }));
+    let stop = Arc::new(AtomicBool::new(false));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = {
+        let world = Arc::clone(&world);
+        let stop = Arc::clone(&stop);
+        thread::spawn(move || serve(listener, world, stop))
+    };
+
+    let mut agent = Agent::start(test_config(&dir.path, port)).unwrap();
+    agent.tick().unwrap();
+    stop.store(true, Ordering::SeqCst);
+    server.join().unwrap();
+
+    let seen = world.lock().unwrap();
+    assert_eq!(seen.version, "1.0");
+    assert_eq!(seen.board, "pi5");
+    assert_eq!(seen.built, "2026-12-15T20:15:03+01:00");
+    assert!(seen.hello_body.contains(r#""version":"1.0""#));
+    assert!(seen.hello_body.contains(r#""board":"pi5""#));
+    assert!(seen.hello_body.contains(r#""built":"2026-12-15T20:15:03+01:00""#));
+    assert!(!seen.hello_body.contains("abcdef123456"));
+}
+
 fn handle(mut stream: TcpStream, world: &Mutex<World>) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
-    let (head, _body) = read_http(&mut stream)?;
+    let (head, body) = read_http(&mut stream)?;
     let first = head.lines().next().unwrap_or("");
+    {
+        let mut state = world.lock().unwrap();
+        if let Some(version) = header(&head, "X-Screeno-Version") {
+            state.version = version.to_string();
+        }
+        if let Some(board) = header(&head, "X-Screeno-Board") {
+            state.board = board.to_string();
+        }
+        if let Some(built) = header(&head, "X-Screeno-Built") {
+            state.built = built.to_string();
+        }
+        if first.starts_with("POST /v1/devices/hello") {
+            state.hello_body = String::from_utf8_lossy(&body).to_string();
+        }
+    }
     if let (Some(width), Some(height)) = (
         header(&head, "X-Screen-Width"),
         header(&head, "X-Screen-Height"),

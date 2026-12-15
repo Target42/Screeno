@@ -3,7 +3,8 @@
 // Kunden und die Plattform melden sich mit dem Cookie screeno_session an.
 // Die Seiten im Browser liegen unter /. Ein Gerät weist sich
 // mit den Headern X-Device-Id (UUID) und X-Device-Secret (Base32) aus.
-// X-Screeno-Version und X-Screeno-Board melden den laufenden Stand.
+// X-Screeno-Version, X-Screeno-Board und X-Screeno-Built melden den laufenden Stand.
+// Die Version ist die Release-Nummer, der Zeitpunkt sagt, welcher Bau neuer ist.
 //
 //	POST   /v1/accounts
 //	POST   /v1/sessions

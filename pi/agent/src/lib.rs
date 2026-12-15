@@ -25,8 +25,14 @@ use screeno_device::{
 /// Das Logo bleibt kurz stehen, bevor die LAN-Zeile es ablöst.
 const LOGO_HOLD: Duration = Duration::from_secs(2);
 
+/// Stand des Images. Der Build schreibt ihn nach `/usr/share/screeno/build.env`.
+const BUILD_ENV: &str = "/usr/share/screeno/build.env";
+
 mod portal;
+mod software;
 mod wifi;
+
+use software::Software;
 
 const MAX_MEDIA_BYTES: u64 = 26 * 1024 * 1024;
 
@@ -37,6 +43,7 @@ pub struct Config {
     pub paired_every: Duration,
     pub ready_every: Duration,
     pub timeout: Duration,
+    pub build_env: PathBuf,
 }
 
 impl Config {
@@ -48,6 +55,7 @@ impl Config {
             paired_every: Duration::from_secs(30),
             ready_every: Duration::from_secs(5 * 60),
             timeout: Duration::from_secs(15),
+            build_env: PathBuf::from(env_or("SCREENO_BUILD_ENV", BUILD_ENV)),
         }
     }
 }
@@ -66,6 +74,7 @@ pub struct Agent {
     setup: wifi::Setup,
     boot_logo: bool,
     started: Instant,
+    software: Software,
 }
 
 pub fn run() -> Result<(), String> {
@@ -87,10 +96,14 @@ impl Agent {
             .flatten()
             .is_none();
         let http = ureq::AgentBuilder::new().timeout(cfg.timeout).build();
+        let software = Software::load(&cfg.build_env);
         eprintln!("screeno-agent");
         eprintln!("gerät {}", identity.id);
         eprintln!("server {}", cfg.server.trim_end_matches('/'));
         eprintln!("daten {}", display_path(&cfg.data));
+        if let Some(line) = software.line() {
+            eprintln!("version {line}");
+        }
         Ok(Self {
             cfg,
             http,
@@ -105,6 +118,7 @@ impl Agent {
             setup: wifi::Setup::spawn(),
             boot_logo,
             started: Instant::now(),
+            software,
         })
     }
 
@@ -442,9 +456,7 @@ impl Agent {
         let result = match method {
             Method::Get => self.authed(self.http.get(&url)).call(),
             Method::Post => self
-                .http
-                .post(&url)
-                .set("User-Agent", "screeno-agent")
+                .mark(self.http.post(&url))
                 .send_json(body.unwrap_or(serde_json::Value::Null)),
         };
         match result {
@@ -461,9 +473,23 @@ impl Agent {
         }
     }
 
+    fn mark(&self, request: ureq::Request) -> ureq::Request {
+        let mut request = request.set("User-Agent", "screeno-agent");
+        if !self.software.release.is_empty() {
+            request = request.set("X-Screeno-Version", &self.software.release);
+        }
+        if !self.software.board.is_empty() {
+            request = request.set("X-Screeno-Board", &self.software.board);
+        }
+        if !self.software.built.is_empty() {
+            request = request.set("X-Screeno-Built", &self.software.built);
+        }
+        request
+    }
+
     fn authed(&self, request: ureq::Request) -> ureq::Request {
-        let request = request
-            .set("User-Agent", "screeno-agent")
+        let request = self
+            .mark(request)
             .set("X-Device-Id", &self.identity.id)
             .set("X-Device-Secret", &self.identity.secret_b32);
         let Some(size) = self.screen() else {
@@ -482,6 +508,15 @@ impl Agent {
         if let Some(size) = self.screen() {
             body["width"] = serde_json::json!(size.width);
             body["height"] = serde_json::json!(size.height);
+        }
+        if !self.software.release.is_empty() {
+            body["version"] = serde_json::json!(self.software.release);
+        }
+        if !self.software.board.is_empty() {
+            body["board"] = serde_json::json!(self.software.board);
+        }
+        if !self.software.built.is_empty() {
+            body["built"] = serde_json::json!(self.software.built);
         }
         body
     }

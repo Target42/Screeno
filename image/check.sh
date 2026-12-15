@@ -141,6 +141,14 @@ fi
 grep -q "^BOARD=${board}$" "$A/usr/share/screeno/build.env" || fail "BOARD fehlt"
 grep -E '^RELEASE=(0|[1-9][0-9]{0,3})(\.(0|[1-9][0-9]{0,3})){0,2}$' \
   "$A/usr/share/screeno/build.env" || fail "Release fehlt"
+grep -E '^BUILT=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(Z|[+-][0-9]{2}:[0-9]{2})$' \
+  "$A/usr/share/screeno/build.env" || fail "Zeitpunkt fehlt"
+[ -s "$MNT/boot/screeno.release" ] || fail "Release auf der Bootpartition fehlt"
+[ -s "$MNT/boot/screeno.built" ] || fail "Zeitpunkt auf der Bootpartition fehlt"
+bootrel=$(tr -d '[:space:]' < "$MNT/boot/screeno.release")
+bootbuilt=$(tr -d '[:space:]' < "$MNT/boot/screeno.built")
+grep -q "^RELEASE=${bootrel}$" "$A/usr/share/screeno/build.env" || fail "Release weicht ab"
+grep -q "^BUILT=${bootbuilt}$" "$A/usr/share/screeno/build.env" || fail "Zeitpunkt weicht ab"
 echo "ok boot"
 
 file "$A/usr/bin/screeno-agent" | grep -q 'ARM aarch64' || fail "Agent ist nicht aarch64"

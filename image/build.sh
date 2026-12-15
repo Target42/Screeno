@@ -385,12 +385,7 @@ customize() {
   printf 'SCREENO_SERVER=%s\nSCREENO_DATA=/var/lib/screeno\n' "$SCREENO_SERVER" \
     > "$SYS/etc/screeno/environment"
   chmod 644 "$SYS/etc/screeno/environment"
-  cat > "$SYS/usr/share/screeno/build.env" <<EOF
-RELEASE=$release
-GIT=$sha
-BASE=$BASE_NAME
-SERVER=$SCREENO_SERVER
-EOF
+  write_build_env "$SYS/usr/share/screeno/build.env"
   openssl pkey -in "$KEY" -pubout -out "$SYS/usr/share/screeno/update.pub"
   chmod 644 "$SYS/usr/share/screeno/update.pub"
 
@@ -494,6 +489,8 @@ prepare_boot() {
   cp "$BOOT/config.txt" "$BOOT/tryboot.txt"
   printf 'A\n' > "$BOOT/screeno.slot"
   printf '%s\n' "$sha" > "$BOOT/screeno.version"
+  printf '%s\n' "$release" > "$BOOT/screeno.release"
+  printf '%s\n' "$built" > "$BOOT/screeno.built"
   rm -f "$BOOT/ssh" "$BOOT/userconf.txt" "$BOOT/userconf"
   # Sektor 1 liegt vor der Bootpartition. Der Stick liest die Version dort,
   # auch wenn die Systempartition sich nicht einhängen lässt.
@@ -532,16 +529,7 @@ apply_board() {
     exit 1
   fi
   printf '%s\n' "$board" > "$BOOT/screeno.board"
-  cat > "$SYS/usr/share/screeno/build.env" <<EOF
-RELEASE=$release
-GIT=$sha
-BASE=$BASE_NAME
-SERVER=$SCREENO_SERVER
-BOARD=$board
-EOF
-  if [ -f "$SYS/etc/screeno/debug" ]; then
-    printf 'DEBUG=1\n' >> "$SYS/usr/share/screeno/build.env"
-  fi
+  write_build_env "$SYS/usr/share/screeno/build.env" "$board"
   printf '%s\n' "$board" > "$SYS/usr/share/screeno/board"
 }
 
@@ -632,7 +620,28 @@ sync
 detach_one "$base_loop"
 rm -f "$WORK/base.img"
 
+# Schreibt den Stand, den der Agent meldet. BOARD bleibt leer, bis das Modell festliegt.
+write_build_env() {
+  local dest=$1
+  local board=${2:-}
+  {
+    printf 'RELEASE=%s\n' "$release"
+    printf 'GIT=%s\n' "$sha"
+    printf 'BUILT=%s\n' "$built"
+    printf 'BASE=%s\n' "$BASE_NAME"
+    printf 'SERVER=%s\n' "$SCREENO_SERVER"
+    if [ -n "$board" ]; then
+      printf 'BOARD=%s\n' "$board"
+    fi
+    if [ -f "$SYS/etc/screeno/debug" ]; then
+      printf 'DEBUG=1\n'
+    fi
+  } > "$dest"
+  chmod 644 "$dest"
+}
+
 # image/release ist die Nummer, die Menschen und Geräte sehen. 1.0 oder 1.2.3.
+# BUILT ist der Zeitpunkt dieses Commits, damit ein neuer Stand am Datum erkennbar ist.
 read_release() {
   local file=$ROOT/image/release raw
   if [ ! -f "$file" ]; then
@@ -647,8 +656,21 @@ read_release() {
   printf '%s\n' "$raw"
 }
 
+read_built() {
+  local raw
+  raw=$(git -C "$ROOT" log -1 --format=%cI | tr -d '[:space:]')
+  case "$raw" in
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) ;;
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9][+-][0-9][0-9]:[0-9][0-9]) ;;
+    *) echo "Zeitpunkt des Stands fehlt: ${raw:-leer}" >&2; exit 1 ;;
+  esac
+  printf '%s\n' "$raw"
+}
+
 sha=$(git -C "$ROOT" rev-parse --short=12 HEAD)
 release=$(read_release)
+built=$(read_built)
+printf '%s\n%s\n' "$release" "$built" > "$OUT/screeno-$sha.stand"
 customize "$sha"
 prepare_boot
 stash_dtbs

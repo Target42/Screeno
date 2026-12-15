@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // Offer ist der Stand, den ein Gerät laden soll.
@@ -60,6 +61,23 @@ func CanonicalVersion(raw string) (string, bool) {
 		}
 	}
 	return raw, true
+}
+
+// CanonicalBuilt akzeptiert den Zeitpunkt des Stands, wie ihn der Build schreibt.
+// 2026-12-15T20:15:03+01:00 oder mit Z. Ein Git-Hash ist keiner.
+func CanonicalBuilt(raw string) (string, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || len(raw) > 40 {
+		return "", false
+	}
+	t, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return "", false
+	}
+	if t.Year() < 2020 || t.Year() > 2100 {
+		return "", false
+	}
+	return t.Format(time.RFC3339), true
 }
 
 // CanonicalBoard akzeptiert die Modelle des Image-Builds.

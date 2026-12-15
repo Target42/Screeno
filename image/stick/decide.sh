@@ -157,6 +157,7 @@ screeno_disk_id() {
 }
 
 # Zwölf kleine Hexzeichen, die Git-Kurzform der Version.
+# Menschen sehen daneben Release und Zeitpunkt, nicht diese Kennung.
 screeno_hex12() {
   [ "${#1}" -eq 12 ] || return 1
   case "$1" in
@@ -180,6 +181,73 @@ screeno_image_version() {
   [ "$magic" = "SCREENOVER" ] || return 1
   screeno_hex12 "$ver" || return 1
   printf '%s\n' "$ver"
+}
+
+# 1, 1.0 oder 1.2.3. Eine Git-Kennung ist keine Release-Nummer.
+screeno_release_ok() {
+  local rest part n
+  [ -n "$1" ] || return 1
+  [ "${#1}" -le 14 ] || return 1
+  case "$1" in
+    *[!0-9.]*) return 1 ;;
+    .*|*.|*..*) return 1 ;;
+  esac
+  rest=$1
+  n=0
+  while [ -n "$rest" ]; do
+    part=${rest%%.*}
+    [ -n "$part" ] || return 1
+    case "$part" in
+      0|[1-9]|[1-9][0-9]|[1-9][0-9][0-9]|[1-9][0-9][0-9][0-9]) ;;
+      *) return 1 ;;
+    esac
+    n=$((n + 1))
+    [ "$n" -le 3 ] || return 1
+    case "$rest" in
+      *.*) rest=${rest#*.} ;;
+      *) rest= ;;
+    esac
+  done
+  [ "$n" -ge 1 ]
+}
+
+# 2026-12-15T20:15:03+01:00 wird zu 15.12.2026 20:15.
+# Die Uhr bleibt die aus dem Zeitpunkt, ohne Umrechnung.
+screeno_clock() {
+  local raw y rest m d hm min
+  raw=$1
+  case "$raw" in
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]*) ;;
+    *) return 1 ;;
+  esac
+  y=${raw%%-*}
+  rest=${raw#*-}
+  m=${rest%%-*}
+  rest=${rest#*-}
+  d=${rest%%T*}
+  rest=${rest#*T}
+  hm=${rest%%:*}
+  rest=${rest#*:}
+  min=${rest%%:*}
+  case "$y$m$d$hm$min" in
+    *[!0-9]*) return 1 ;;
+  esac
+  [ "${#y}" -eq 4 ] && [ "${#m}" -eq 2 ] && [ "${#d}" -eq 2 ] \
+    && [ "${#hm}" -eq 2 ] && [ "${#min}" -eq 2 ] || return 1
+  printf '%s.%s.%s %s:%s' "$d" "$m" "$y" "$hm" "$min"
+}
+
+# Release und Zeitpunkt, sonst die Kennung.
+screeno_stand_label() {
+  local rel when fallback clock
+  rel=$1
+  when=$2
+  fallback=$3
+  if screeno_release_ok "$rel" && clock=$(screeno_clock "$when"); then
+    printf '%s vom %s' "$rel" "$clock"
+    return 0
+  fi
+  printf '%s' "$fallback"
 }
 
 # Dieselbe Marke aus den ersten zwei Sektoren einer xz-Kartendatei.
@@ -309,6 +377,38 @@ if [ "${0##*/}" = "decide.sh" ]; then
       fail=1
     fi
     rm -f "$stamp"
+    clock=$(screeno_clock "2026-12-15T20:15:03+01:00" || true)
+    if [ "$clock" != "15.12.2026 20:15" ]; then
+      echo "Uhr ergab ${clock:-leer}" >&2
+      fail=1
+    fi
+    clock=$(screeno_clock "2026-12-15T08:05:00Z" || true)
+    if [ "$clock" != "15.12.2026 08:05" ]; then
+      echo "Uhr mit Z ergab ${clock:-leer}" >&2
+      fail=1
+    fi
+    if screeno_clock "gestern" >/dev/null 2>&1; then
+      echo "Uhr hat einen Text akzeptiert" >&2
+      fail=1
+    fi
+    label=$(screeno_stand_label "1.0" "2026-12-15T20:15:03+01:00" "abcdef123456" || true)
+    if [ "$label" != "1.0 vom 15.12.2026 20:15" ]; then
+      echo "Stand ergab ${label:-leer}" >&2
+      fail=1
+    fi
+    label=$(screeno_stand_label "" "" "abcdef123456" || true)
+    if [ "$label" != "abcdef123456" ]; then
+      echo "Kennung ergab ${label:-leer}" >&2
+      fail=1
+    fi
+    if screeno_release_ok "01" || screeno_release_ok "abcdef123456"; then
+      echo "keine Release-Nummer gilt" >&2
+      fail=1
+    fi
+    if ! screeno_release_ok "1.0" || ! screeno_release_ok "1.2.3"; then
+      echo "Release gilt nicht" >&2
+      fail=1
+    fi
     [ "$fail" -eq 0 ]
     echo "ok entscheiden"
     exit 0

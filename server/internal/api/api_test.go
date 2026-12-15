@@ -767,17 +767,18 @@ func TestDeviceUpdateOffer(t *testing.T) {
 
 	const running = "1.0"
 	const offered = "1.1"
+	const built = "2026-12-15T20:15:03+01:00"
 	id, secret := testDevice(t)
-	dev := deviceClient{t: t, base: ts.URL, id: id, secret: secret}
+	dev := deviceClient{t: t, base: ts.URL, id: id, secret: secret, built: built}
 	var hello struct {
 		PairingCode string `json:"pairing_code"`
 	}
 	dev.json(http.MethodPost, "/v1/devices/hello", map[string]any{
-		"id": id, "secret": secret, "version": running, "board": "pi5",
+		"id": id, "secret": secret, "version": running, "board": "pi5", "built": built,
 	}, &hello, http.StatusOK)
 	user.json(http.MethodPost, "/v1/pairings", map[string]string{"code": hello.PairingCode}, nil, http.StatusOK)
 	found := findDevice(t, listDevices(t, user), id)
-	if found.SoftwareVersion != running || found.Board != "pi5" {
+	if found.SoftwareVersion != running || found.Board != "pi5" || found.SoftwareBuilt != built {
 		t.Fatalf("gemeldeter stand %+v", found)
 	}
 
@@ -831,8 +832,21 @@ func TestDeviceUpdateOffer(t *testing.T) {
 		t.Fatal("ungültige version")
 	}
 	found = findDevice(t, listDevices(t, user), id)
-	if found.SoftwareVersion != running {
+	if found.SoftwareVersion != running || found.SoftwareBuilt != built {
 		t.Fatalf("stand überschrieben %+v", found)
+	}
+	dev.built = "gestern"
+	dev.json(http.MethodGet, "/v1/sync", nil, &sync, http.StatusOK)
+	found = findDevice(t, listDevices(t, user), id)
+	if found.SoftwareBuilt != built {
+		t.Fatalf("zeitpunkt überschrieben %+v", found)
+	}
+	const newer = "2026-12-16T09:00:00+01:00"
+	dev.built = newer
+	dev.json(http.MethodGet, "/v1/sync", nil, &sync, http.StatusOK)
+	found = findDevice(t, listDevices(t, user), id)
+	if found.SoftwareBuilt != newer {
+		t.Fatalf("neuer zeitpunkt %+v", found)
 	}
 
 	dev.version = offered
@@ -915,6 +929,7 @@ type deviceView struct {
 	ScreenHeight    int        `json:"screen_height"`
 	SoftwareVersion string     `json:"software_version"`
 	Board           string     `json:"board"`
+	SoftwareBuilt   string     `json:"software_built"`
 	Location        *placeBody `json:"location"`
 	Suggested       *placeBody `json:"suggested_location"`
 }
@@ -1078,6 +1093,7 @@ type deviceClient struct {
 	height  int
 	version string
 	board   string
+	built   string
 }
 
 func (d deviceClient) json(method, p string, in any, out any, status int) {
@@ -1117,6 +1133,9 @@ func (d deviceClient) do(method, p string, in any, status int) []byte {
 	}
 	if d.board != "" {
 		req.Header.Set("X-Screeno-Board", d.board)
+	}
+	if d.built != "" {
+		req.Header.Set("X-Screeno-Built", d.built)
 	}
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
