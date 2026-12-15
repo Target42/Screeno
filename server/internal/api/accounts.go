@@ -117,6 +117,27 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, accountJSON(acc))
 }
 
+func (s *Server) deleteMe(w http.ResponseWriter, r *http.Request) {
+	acc, ok := s.requireAccount(w, r)
+	if !ok {
+		return
+	}
+	if acc.Role != store.RoleCustomer {
+		writeErr(w, http.StatusForbidden, "Ein Kundenkonto löscht sich selbst")
+		return
+	}
+	if err := s.deleteCustomer(r, acc.ID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, "Konto nicht gefunden")
+			return
+		}
+		internal(w, err)
+		return
+	}
+	clearCookie(w, sessionCookie)
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // BootstrapAdmin legt den Administrator an, wenn die E-Mail noch frei ist.
 // Existiert sie schon als Administrator, bleibt das Passwort unverändert.
 // created ist wahr, wenn dieses Konto gerade neu angelegt wurde.

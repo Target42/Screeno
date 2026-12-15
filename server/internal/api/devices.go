@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"screeno/server/internal/display"
 	"screeno/server/internal/pair"
@@ -262,6 +263,100 @@ func (s *Server) assignGroup(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (s *Server) putDeviceName(w http.ResponseWriter, r *http.Request) {
+	acc, ok := s.requireAccount(w, r)
+	if !ok {
+		return
+	}
+	deviceID, ok := devicePath(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Name string `json:"name"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	name, msg := cleanDeviceName(body.Name)
+	if msg != "" {
+		writeErr(w, http.StatusBadRequest, msg)
+		return
+	}
+	if err := s.store.SetDeviceName(r.Context(), acc.ID, deviceID, name); err != nil {
+		if !writeDeviceErr(w, err) {
+			internal(w, err)
+		}
+		return
+	}
+	s.writeDevice(w, r, acc, deviceID)
+}
+
+func (s *Server) deleteDevice(w http.ResponseWriter, r *http.Request) {
+	acc, ok := s.requireAccount(w, r)
+	if !ok {
+		return
+	}
+	deviceID, ok := devicePath(w, r)
+	if !ok {
+		return
+	}
+	if err := s.store.DeleteDevice(r.Context(), acc.ID, deviceID); err != nil {
+		if !writeDeviceErr(w, err) {
+			internal(w, err)
+		}
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) adoptDevice(w http.ResponseWriter, r *http.Request) {
+	acc, ok := s.requireAccount(w, r)
+	if !ok {
+		return
+	}
+	deviceID, ok := devicePath(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		FromID string `json:"from_id"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	fromID, ok := canonicalUUID(body.FromID)
+	if !ok || fromID == deviceID {
+		writeErr(w, http.StatusBadRequest, "Ungültige Eingabe")
+		return
+	}
+	if _, err := s.store.AdoptDevice(r.Context(), acc.ID, deviceID, fromID); err != nil {
+		if !writeDeviceErr(w, err) {
+			internal(w, err)
+		}
+		return
+	}
+	s.writeDevice(w, r, acc, deviceID)
+}
+
+func writeDeviceErr(w http.ResponseWriter, err error) bool {
+	status, msg, ok := deviceFailure(err)
+	if !ok {
+		return false
+	}
+	writeErr(w, status, msg)
+	return true
+}
+
+// cleanDeviceName kürzt Leerzeichen. Ein leerer Name ist erlaubt und löscht die Bezeichnung.
+func cleanDeviceName(raw string) (string, string) {
+	name := strings.Join(strings.Fields(raw), " ")
+	if utf8.RuneCountInString(name) > 120 {
+		return "", "Name ist zu lang"
+	}
+	return name, ""
+}
+
 func (s *Server) authenticateDevice(w http.ResponseWriter, r *http.Request) (store.Device, bool) {
 	id, ok := canonicalUUID(r.Header.Get("X-Device-Id"))
 	if !ok {
@@ -316,6 +411,7 @@ func (s *Server) deviceState(dev store.Device) map[string]any {
 func deviceJSON(dev store.Device, suggestion place.Place) map[string]any {
 	item := sDeviceState(dev)
 	item["id"] = dev.ID
+	item["name"] = dev.Name
 	item["group_id"] = dev.GroupID
 	item["last_seen_at"] = jsonTime(dev.LastSeen)
 	item["location"] = nil

@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -902,6 +903,183 @@ func writeOffer(t *testing.T, dir, board, version, audience string) {
 	}
 }
 
+func TestDeviceName(t *testing.T) {
+	t.Parallel()
+	ts := start(t)
+	user := newUser(t, ts.URL)
+	user.json(http.MethodPost, "/v1/accounts", map[string]string{
+		"email": "name@example.de", "password": "geheimnis-1", "name": "Name",
+	}, nil, http.StatusCreated)
+
+	old := pairDevice(t, ts, user)
+	var named deviceView
+	user.json(http.MethodPut, "/v1/devices/"+old.id+"/name", map[string]string{
+		"name": "  Theke   links ",
+	}, &named, http.StatusOK)
+	if named.Name != "Theke links" || named.ID != old.id {
+		t.Fatalf("named %+v", named)
+	}
+	user.json(http.MethodPut, "/v1/devices/"+old.id+"/name", map[string]string{
+		"name": "theke links",
+	}, &named, http.StatusOK)
+	if named.Name != "theke links" {
+		t.Fatalf("case %+v", named)
+	}
+	user.json(http.MethodPut, "/v1/devices/"+old.id+"/name", map[string]string{"name": " "}, &named, http.StatusOK)
+	if named.Name != "" {
+		t.Fatalf("cleared %+v", named)
+	}
+
+	var window struct {
+		ID string `json:"id"`
+	}
+	user.json(http.MethodPost, "/v1/groups", map[string]string{"name": "Fenster"}, &window, http.StatusCreated)
+	user.json(http.MethodPut, "/v1/devices/"+old.id+"/group", map[string]string{"group_id": window.ID}, nil, http.StatusNoContent)
+	user.json(http.MethodPut, "/v1/devices/"+old.id+"/orientation", map[string]string{
+		"orientation": "portrait", "bottom_edge": "left",
+	}, nil, http.StatusOK)
+	user.json(http.MethodPut, "/v1/devices/"+old.id+"/location", map[string]any{
+		"address": "Theke, Berlin", "latitude": 52.5, "longitude": 13.4, "timezone": "Europe/Berlin",
+	}, nil, http.StatusOK)
+	user.json(http.MethodPut, "/v1/devices/"+old.id+"/name", map[string]string{"name": "Theke"}, nil, http.StatusOK)
+
+	freshID, freshSecret := testDevice(t)
+	fresh := deviceClient{
+		t: t, base: ts.URL, id: freshID, secret: freshSecret,
+		width: 1920, height: 1080, version: "1.2", board: "pi5",
+	}
+	var hello struct {
+		PairingCode string `json:"pairing_code"`
+	}
+	fresh.json(http.MethodPost, "/v1/devices/hello", map[string]any{
+		"id": freshID, "secret": freshSecret, "width": 1920, "height": 1080, "version": "1.2", "board": "pi5",
+	}, &hello, http.StatusOK)
+	user.json(http.MethodPost, "/v1/pairings", map[string]string{"code": hello.PairingCode}, nil, http.StatusOK)
+
+	var clash struct {
+		Error string `json:"error"`
+	}
+	user.json(http.MethodPut, "/v1/devices/"+freshID+"/name", map[string]string{"name": "theke"}, &clash, http.StatusConflict)
+	if !strings.Contains(clash.Error, "zuordnen") {
+		t.Fatal(clash.Error)
+	}
+	user.json(http.MethodPut, "/v1/devices/"+freshID+"/name", map[string]string{
+		"name": strings.Repeat("a", 121),
+	}, &clash, http.StatusBadRequest)
+	if clash.Error != "Name ist zu lang" {
+		t.Fatal(clash.Error)
+	}
+
+	var adopted deviceView
+	user.json(http.MethodPost, "/v1/devices/"+freshID+"/adopt", map[string]string{"from_id": old.id}, &adopted, http.StatusOK)
+	if adopted.Name != "Theke" || adopted.ID != freshID || adopted.GroupID != window.ID {
+		t.Fatalf("adopted %+v", adopted)
+	}
+	if adopted.Orientation != "portrait" || adopted.BottomEdge != "left" || adopted.ScreenWidth != 1920 || adopted.ScreenHeight != 1080 {
+		t.Fatalf("hardware %+v", adopted)
+	}
+	if adopted.SoftwareVersion != "1.2" || adopted.Board != "pi5" {
+		t.Fatalf("software %+v", adopted)
+	}
+	if !samePlace(adopted.Location, "Theke, Berlin", "Europe/Berlin") {
+		t.Fatalf("place %+v", adopted.Location)
+	}
+	left := listDevices(t, user)
+	if len(left) != 1 || left[0].ID != freshID || left[0].Name != "Theke" {
+		t.Fatalf("left %+v", left)
+	}
+
+	user.json(http.MethodPost, "/v1/devices/"+freshID+"/adopt", map[string]string{"from_id": freshID}, nil, http.StatusBadRequest)
+	user.json(http.MethodPost, "/v1/devices/"+freshID+"/adopt", map[string]string{"from_id": old.id}, nil, http.StatusNotFound)
+
+	other := newUser(t, ts.URL)
+	other.json(http.MethodPost, "/v1/accounts", map[string]string{
+		"email": "fremd-name@example.de", "password": "geheimnis-1", "name": "Fremd",
+	}, nil, http.StatusCreated)
+	other.json(http.MethodDelete, "/v1/devices/"+freshID, nil, nil, http.StatusNotFound)
+	other.json(http.MethodPut, "/v1/devices/"+freshID+"/name", map[string]string{"name": "Fremd"}, nil, http.StatusNotFound)
+
+	user.json(http.MethodDelete, "/v1/devices/"+freshID, nil, nil, http.StatusNoContent)
+	if len(listDevices(t, user)) != 0 {
+		t.Fatal("still listed")
+	}
+	if postHello(t, ts.URL, freshID, freshSecret) != http.StatusOK {
+		t.Fatal("hello after delete")
+	}
+	var again struct {
+		Paired bool `json:"paired"`
+	}
+	fresh.json(http.MethodPost, "/v1/devices/hello", map[string]string{"id": freshID, "secret": freshSecret}, &again, http.StatusOK)
+	if again.Paired || len(listDevices(t, user)) != 0 {
+		t.Fatal("deleted device stayed on the account")
+	}
+}
+
+func TestDeleteCustomer(t *testing.T) {
+	t.Parallel()
+	ts, _, dir := startServer(t)
+	user := newUser(t, ts.URL)
+	var me struct {
+		ID string `json:"id"`
+	}
+	user.json(http.MethodPost, "/v1/accounts", map[string]string{
+		"email": "weg@example.de", "password": "geheimnis-1", "name": "Weg",
+	}, &me, http.StatusCreated)
+
+	dev := pairDevice(t, ts, user)
+	var uploaded mediaBody
+	user.upload("theke.png", pngBytes(t, 20, 10), &uploaded, http.StatusCreated)
+	var groups []struct {
+		ID string `json:"id"`
+	}
+	user.json(http.MethodGet, "/v1/groups", nil, &groups, http.StatusOK)
+	user.json(http.MethodPut, "/v1/groups/"+groups[0].ID+"/loop", map[string]any{
+		"items": []map[string]any{{"media_id": uploaded.ID, "duration_seconds": 8}},
+	}, nil, http.StatusOK)
+	files, err := filepath.Glob(filepath.Join(dir, "media", me.ID, "*"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("bilder %v %v", files, err)
+	}
+
+	other := newUser(t, ts.URL)
+	var kept struct {
+		ID string `json:"id"`
+	}
+	other.json(http.MethodPost, "/v1/accounts", map[string]string{
+		"email": "bleibt@example.de", "password": "geheimnis-1", "name": "Bleibt",
+	}, &kept, http.StatusCreated)
+	var otherImage mediaBody
+	other.upload("bleibt.png", pngBytes(t, 20, 10), &otherImage, http.StatusCreated)
+
+	user.json(http.MethodDelete, "/v1/me", nil, nil, http.StatusNoContent)
+	if _, err := os.Stat(filepath.Join(dir, "media", me.ID)); !os.IsNotExist(err) {
+		t.Fatalf("ordner noch da: %v", err)
+	}
+	keptFiles, err := filepath.Glob(filepath.Join(dir, "media", kept.ID, "*"))
+	if err != nil || len(keptFiles) == 0 {
+		t.Fatalf("fremde bilder %v %v", keptFiles, err)
+	}
+
+	var gone map[string]string
+	user.json(http.MethodPost, "/v1/sessions", map[string]string{
+		"email": "weg@example.de", "password": "geheimnis-1",
+	}, &gone, http.StatusUnauthorized)
+	var hello struct {
+		Paired bool `json:"paired"`
+	}
+	dev.json(http.MethodPost, "/v1/devices/hello", map[string]string{"id": dev.id, "secret": dev.secret}, &hello, http.StatusOK)
+	if hello.Paired {
+		t.Fatal("gerät blieb gekoppelt")
+	}
+	var still struct {
+		ID string `json:"id"`
+	}
+	other.json(http.MethodGet, "/v1/me", nil, &still, http.StatusOK)
+	if still.ID != kept.ID {
+		t.Fatalf("anderes konto %+v", still)
+	}
+}
+
 type pairBody struct {
 	DeviceID string `json:"device_id"`
 	GroupID  string `json:"group_id"`
@@ -921,6 +1099,7 @@ type placeBody struct {
 
 type deviceView struct {
 	ID              string     `json:"id"`
+	Name            string     `json:"name"`
 	GroupID         string     `json:"group_id"`
 	Orientation     string     `json:"orientation"`
 	Rotation        int        `json:"rotation_degrees"`

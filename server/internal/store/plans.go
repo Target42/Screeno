@@ -12,23 +12,28 @@ import (
 
 // Plan ist der Wochenplan einer Gruppe oder ein Zeitraum.
 // Leere Daten heißen: der Plan gilt an jedem Datum.
+// PlaylistID ist die Schleife, die ein Tag ohne eigene Angabe spielt.
 type Plan struct {
-	ID        string
-	GroupID   string
-	Name      string
-	StartDate string
-	EndDate   string
-	CreatedAt time.Time
+	ID         string
+	GroupID    string
+	Name       string
+	StartDate  string
+	EndDate    string
+	PlaylistID string
+	CreatedAt  time.Time
 }
 
 // PlanDay ist die Angabe eines Wochentags. Mode ist own oder previous.
+// Bei own nennt PlaylistID die benannte Schleife. Ohne sie bleiben ältere Tagesschleifen gültig.
 type PlanDay struct {
-	PlanID  string
-	Weekday int
-	Mode    string
+	PlanID     string
+	Weekday    int
+	Mode       string
+	PlaylistID string
 }
 
-// PlanWindow ist eine Uhrzeit an einem Tag mit eigener Schleife.
+// PlanWindow ist eine Uhrzeit an einem Tag.
+// PlaylistID nennt die Schleife. Ohne sie bleibt die ältere Fenster-Schleife gültig.
 type PlanWindow struct {
 	ID          string
 	PlanID      string
@@ -36,19 +41,22 @@ type PlanWindow struct {
 	Weekday     int
 	StartMinute int
 	EndMinute   int
+	PlaylistID  string
 	CreatedAt   time.Time
 }
 
 // Schedule ist der gespeicherte Plan einer Gruppe, noch ohne Auflösung von „Wie Vortag“.
 type Schedule struct {
-	Standing    Plan
-	Periods     []Plan
-	Days        []PlanDay
-	Windows     []PlanWindow
-	Standard    []LoopRow
-	PlanLoops   map[string][]LoopRow
-	DayLoops    map[string][]LoopRow
-	WindowLoops map[string][]LoopRow
+	Standing      Plan
+	Periods       []Plan
+	Days          []PlanDay
+	Windows       []PlanWindow
+	Playlists     []Playlist
+	Standard      []LoopRow
+	PlanLoops     map[string][]LoopRow
+	DayLoops      map[string][]LoopRow
+	WindowLoops   map[string][]LoopRow
+	PlaylistLoops map[string][]LoopRow
 }
 
 // DayKey verbindet Plan und Wochentag für die Tagesschleife.
@@ -66,7 +74,7 @@ func (s *Store) Schedule(ctx context.Context, accountID, groupID string) (Schedu
 	if err := ownGroup(ctx, tx, accountID, groupID); err != nil {
 		return Schedule{}, err
 	}
-	if _, err := ensureStanding(ctx, tx, groupID, time.Now()); err != nil {
+	if _, err := ensureDefaultPlaylist(ctx, tx, groupID, time.Now()); err != nil {
 		return Schedule{}, err
 	}
 	out, err := loadSchedule(ctx, tx, groupID)
@@ -158,8 +166,22 @@ func (s *Store) CreatePlanWindow(ctx context.Context, accountID string, w PlanWi
 	if err != nil {
 		return PlanWindow{}, err
 	}
-	if mode != "own" {
+	switch mode {
+	case "own":
+	case "":
+		if w.PlaylistID == "" || plan.PlaylistID == "" {
+			return PlanWindow{}, ErrDay
+		}
+		if err := setDayPlaylist(ctx, tx, plan, w.Weekday, plan.PlaylistID); err != nil {
+			return PlanWindow{}, err
+		}
+	default:
 		return PlanWindow{}, ErrDay
+	}
+	if w.PlaylistID != "" {
+		if err := ownPlaylist(ctx, tx, plan.GroupID, w.PlaylistID); err != nil {
+			return PlanWindow{}, err
+		}
 	}
 	var n int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM plan_windows WHERE plan_id = ?`, plan.ID).Scan(&n); err != nil {
@@ -180,7 +202,11 @@ func (s *Store) CreatePlanWindow(ctx context.Context, accountID string, w PlanWi
 	if err := insertWindow(ctx, tx, w); err != nil {
 		return PlanWindow{}, err
 	}
-	if err := replaceOwned(ctx, tx, accountID, loopOwner{groupID: plan.GroupID, windowID: w.ID}, items); err != nil {
+	if w.PlaylistID != "" {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM loop_items WHERE window_id = ?`, w.ID); err != nil {
+			return PlanWindow{}, err
+		}
+	} else if err := replaceOwned(ctx, tx, accountID, loopOwner{groupID: plan.GroupID, windowID: w.ID}, items); err != nil {
 		return PlanWindow{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -254,6 +280,11 @@ func (s *Store) CreatePeriod(ctx context.Context, accountID string, p Plan, item
 	if p.StartDate == "" || p.EndDate == "" || p.EndDate < p.StartDate {
 		return Plan{}, ErrDate
 	}
+	if p.PlaylistID != "" {
+		if err := ownPlaylist(ctx, tx, p.GroupID, p.PlaylistID); err != nil {
+			return Plan{}, err
+		}
+	}
 	var n int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM plans WHERE group_id = ? AND start_date IS NOT NULL`, p.GroupID).Scan(&n); err != nil {
 		return Plan{}, err
@@ -299,6 +330,14 @@ func (s *Store) UpdatePeriod(ctx context.Context, accountID string, p Plan, item
 	if err != nil {
 		return Plan{}, err
 	}
+	if p.PlaylistID != "" {
+		if err := ownPlaylist(ctx, tx, current.GroupID, p.PlaylistID); err != nil {
+			return Plan{}, err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE plans SET playlist_id = ? WHERE id = ?`, p.PlaylistID, p.ID); err != nil {
+			return Plan{}, err
+		}
+	}
 	if replace {
 		if err := replaceOwned(ctx, tx, accountID, loopOwner{groupID: p.GroupID, planID: p.ID}, items); err != nil {
 			return Plan{}, err
@@ -332,6 +371,14 @@ func (s *Store) DeletePeriod(ctx context.Context, accountID, groupID, planID str
 
 // LoopForWindow liest die Schleife einer Uhrzeit.
 func (s *Store) LoopForWindow(ctx context.Context, windowID string) ([]LoopRow, error) {
+	var playlistID sql.NullString
+	err := s.db.QueryRowContext(ctx, `SELECT playlist_id FROM plan_windows WHERE id = ?`, windowID).Scan(&playlistID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	if playlistID.Valid && playlistID.String != "" {
+		return loadPlaylist(ctx, s.db, playlistID.String)
+	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT li.position, li.media_id, li.duration_seconds, m.portrait_path
 		FROM loop_items li
@@ -347,9 +394,10 @@ func (s *Store) LoopForWindow(ctx context.Context, windowID string) ([]LoopRow, 
 
 func loadSchedule(ctx context.Context, q rowQuery, groupID string) (Schedule, error) {
 	out := Schedule{
-		PlanLoops:   map[string][]LoopRow{},
-		DayLoops:    map[string][]LoopRow{},
-		WindowLoops: map[string][]LoopRow{},
+		PlanLoops:     map[string][]LoopRow{},
+		DayLoops:      map[string][]LoopRow{},
+		WindowLoops:   map[string][]LoopRow{},
+		PlaylistLoops: map[string][]LoopRow{},
 	}
 	plans, err := loadPlans(ctx, q, groupID)
 	if err != nil {
@@ -380,6 +428,10 @@ func loadSchedule(ctx context.Context, q rowQuery, groupID string) (Schedule, er
 	if err := loadOwnedLoops(ctx, q, groupID, &out); err != nil {
 		return Schedule{}, err
 	}
+	if err := loadPlaylistLoops(ctx, q, groupID, &out); err != nil {
+		return Schedule{}, err
+	}
+	applyPlaylists(&out)
 	return out, nil
 }
 
@@ -408,7 +460,7 @@ func setDayMode(ctx context.Context, q rowQuery, plan Plan, weekday int, mode st
 	}
 	_, err := q.ExecContext(ctx, `
 		INSERT INTO plan_days (plan_id, weekday, mode) VALUES (?, ?, ?)
-		ON CONFLICT (plan_id, weekday) DO UPDATE SET mode = excluded.mode`,
+		ON CONFLICT (plan_id, weekday) DO UPDATE SET mode = excluded.mode, playlist_id = NULL`,
 		plan.ID, weekday, mode)
 	return err
 }
@@ -443,17 +495,17 @@ func ensureStanding(ctx context.Context, q rowQuery, groupID string, now time.Ti
 
 func insertPlan(ctx context.Context, q rowQuery, p Plan) error {
 	_, err := q.ExecContext(ctx, `
-		INSERT INTO plans (id, group_id, name, start_date, end_date, created_at)
-		VALUES (?, ?, ?, ?, ?, ?)`,
-		p.ID, p.GroupID, p.Name, p.StartDate, p.EndDate, millis(p.CreatedAt))
+		INSERT INTO plans (id, group_id, name, start_date, end_date, created_at, playlist_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		p.ID, p.GroupID, p.Name, p.StartDate, p.EndDate, millis(p.CreatedAt), nullID(p.PlaylistID))
 	return err
 }
 
 func insertWindow(ctx context.Context, q rowQuery, w PlanWindow) error {
 	_, err := q.ExecContext(ctx, `
-		INSERT INTO plan_windows (id, plan_id, weekday, name, start_minute, end_minute, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		w.ID, w.PlanID, w.Weekday, w.Name, w.StartMinute, w.EndMinute, millis(w.CreatedAt))
+		INSERT INTO plan_windows (id, plan_id, weekday, name, start_minute, end_minute, created_at, playlist_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		w.ID, w.PlanID, w.Weekday, w.Name, w.StartMinute, w.EndMinute, millis(w.CreatedAt), nullID(w.PlaylistID))
 	return err
 }
 
@@ -513,12 +565,21 @@ func replaceOwned(ctx context.Context, q rowQuery, accountID string, owner loopO
 }
 
 func replaceStandard(ctx context.Context, q rowQuery, accountID, groupID string, items []LoopDraft) error {
+	var playlistID sql.NullString
+	err := q.QueryRowContext(ctx, `
+		SELECT playlist_id FROM plans WHERE group_id = ? AND start_date IS NULL`, groupID).Scan(&playlistID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if playlistID.Valid && playlistID.String != "" {
+		return replacePlaylist(ctx, q, accountID, groupID, playlistID.String, items)
+	}
 	return replaceOwned(ctx, q, accountID, loopOwner{groupID: groupID}, items)
 }
 
 func loadPlans(ctx context.Context, q rowQuery, groupID string) ([]Plan, error) {
 	rows, err := q.QueryContext(ctx, `
-		SELECT id, group_id, name, start_date, end_date, created_at
+		SELECT id, group_id, name, start_date, end_date, created_at, playlist_id
 		FROM plans
 		WHERE group_id = ?
 		ORDER BY start_date IS NULL DESC, start_date, id`, groupID)
@@ -539,7 +600,7 @@ func loadPlans(ctx context.Context, q rowQuery, groupID string) ([]Plan, error) 
 
 func loadDays(ctx context.Context, q rowQuery, groupID string) ([]PlanDay, error) {
 	rows, err := q.QueryContext(ctx, `
-		SELECT d.plan_id, d.weekday, d.mode
+		SELECT d.plan_id, d.weekday, d.mode, d.playlist_id
 		FROM plan_days d
 		JOIN plans p ON p.id = d.plan_id
 		WHERE p.group_id = ?
@@ -551,9 +612,11 @@ func loadDays(ctx context.Context, q rowQuery, groupID string) ([]PlanDay, error
 	var out []PlanDay
 	for rows.Next() {
 		var day PlanDay
-		if err := rows.Scan(&day.PlanID, &day.Weekday, &day.Mode); err != nil {
+		var playlist sql.NullString
+		if err := rows.Scan(&day.PlanID, &day.Weekday, &day.Mode, &playlist); err != nil {
 			return nil, err
 		}
+		day.PlaylistID = playlist.String
 		out = append(out, day)
 	}
 	return out, rows.Err()
@@ -566,13 +629,13 @@ func loadWindows(ctx context.Context, q rowQuery, planOrGroup string, weekday in
 	)
 	if weekday >= 0 {
 		rows, err = q.QueryContext(ctx, `
-			SELECT id, plan_id, name, weekday, start_minute, end_minute, created_at
+			SELECT id, plan_id, name, weekday, start_minute, end_minute, created_at, playlist_id
 			FROM plan_windows
 			WHERE plan_id = ? AND weekday = ?
 			ORDER BY start_minute, id`, planOrGroup, weekday)
 	} else {
 		rows, err = q.QueryContext(ctx, `
-			SELECT w.id, w.plan_id, w.name, w.weekday, w.start_minute, w.end_minute, w.created_at
+			SELECT w.id, w.plan_id, w.name, w.weekday, w.start_minute, w.end_minute, w.created_at, w.playlist_id
 			FROM plan_windows w
 			JOIN plans p ON p.id = w.plan_id
 			WHERE p.group_id = ?
@@ -642,7 +705,7 @@ func loadOwnedLoops(ctx context.Context, q rowQuery, groupID string, out *Schedu
 
 func lockedPlan(ctx context.Context, q rowQuery, accountID, planID string) (Plan, error) {
 	row := q.QueryRowContext(ctx, `
-		SELECT p.id, p.group_id, p.name, p.start_date, p.end_date, p.created_at
+		SELECT p.id, p.group_id, p.name, p.start_date, p.end_date, p.created_at, p.playlist_id
 		FROM plans p
 		JOIN device_groups g ON g.id = p.group_id
 		WHERE p.id = ? AND g.account_id = ?`, planID, accountID)
@@ -651,7 +714,7 @@ func lockedPlan(ctx context.Context, q rowQuery, accountID, planID string) (Plan
 
 func lockedWindow(ctx context.Context, q rowQuery, accountID, groupID, windowID string) (PlanWindow, error) {
 	row := q.QueryRowContext(ctx, `
-		SELECT w.id, w.plan_id, w.name, w.weekday, w.start_minute, w.end_minute, w.created_at
+		SELECT w.id, w.plan_id, w.name, w.weekday, w.start_minute, w.end_minute, w.created_at, w.playlist_id
 		FROM plan_windows w
 		JOIN plans p ON p.id = w.plan_id
 		JOIN device_groups g ON g.id = p.group_id
@@ -710,7 +773,8 @@ func scanPlan(sc scanner) (Plan, error) {
 	var p Plan
 	var start, end sql.NullString
 	var created int64
-	err := sc.Scan(&p.ID, &p.GroupID, &p.Name, &start, &end, &created)
+	var playlist sql.NullString
+	err := sc.Scan(&p.ID, &p.GroupID, &p.Name, &start, &end, &created, &playlist)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Plan{}, ErrNotFound
 	}
@@ -724,13 +788,15 @@ func scanPlan(sc scanner) (Plan, error) {
 		p.EndDate = end.String
 	}
 	p.CreatedAt = fromMillis(created)
+	p.PlaylistID = playlist.String
 	return p, nil
 }
 
 func scanWindow(sc scanner) (PlanWindow, error) {
 	var w PlanWindow
 	var created int64
-	err := sc.Scan(&w.ID, &w.PlanID, &w.Name, &w.Weekday, &w.StartMinute, &w.EndMinute, &created)
+	var playlist sql.NullString
+	err := sc.Scan(&w.ID, &w.PlanID, &w.Name, &w.Weekday, &w.StartMinute, &w.EndMinute, &created, &playlist)
 	if errors.Is(err, sql.ErrNoRows) {
 		return PlanWindow{}, ErrNotFound
 	}
@@ -738,5 +804,6 @@ func scanWindow(sc scanner) (PlanWindow, error) {
 		return PlanWindow{}, err
 	}
 	w.CreatedAt = fromMillis(created)
+	w.PlaylistID = playlist.String
 	return w, nil
 }

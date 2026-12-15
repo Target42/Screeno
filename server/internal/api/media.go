@@ -321,6 +321,22 @@ func cleanName(name string) string {
 	return name
 }
 
+// removeCustomerMedia löscht den Bilderordner eines Kontos. Fehlt er, ist das kein Fehler.
+func (s *Server) removeCustomerMedia(accountID string) error {
+	if !validID(accountID) {
+		return errors.New("konto-id")
+	}
+	dir, err := s.absData(path.Join("media", accountID))
+	if err != nil {
+		return err
+	}
+	err = os.RemoveAll(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
 func (s *Server) absData(rel string) (string, error) {
 	rel = path.Clean("/" + rel)[1:]
 	root, err := filepath.Abs(s.dataDir)

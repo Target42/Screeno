@@ -48,6 +48,8 @@ type page struct {
 	FormEmail      string
 	Code           string
 	Action         string
+	DeviceAction   string
+	DeleteAction   string
 	Focus          customerRow
 	Customers      []customerRow
 	Devices        []deviceRow
@@ -74,6 +76,7 @@ type page struct {
 	GroupName      string
 	Media          []mediaCard
 	Loop           []loopCard
+	Playlists      []playlistCard
 	Schedule       scheduleView
 }
 
@@ -85,11 +88,18 @@ type customerRow struct {
 
 type deviceRow struct {
 	ID          string
+	Name        string
 	Group       string
 	Orientation string
 	Size        string
 	Version     string
 	Seen        string
+	Names       []nameChoice
+}
+
+type nameChoice struct {
+	ID   string
+	Name string
 }
 
 func (s *Server) home(w http.ResponseWriter, r *http.Request) {
@@ -114,7 +124,7 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 		s.render(w, r, http.StatusOK, page{Kind: "setup", Title: "Einrichtung"})
 		return
 	}
-	s.render(w, r, http.StatusOK, page{Kind: "login", Title: "Anmelden"})
+	s.render(w, r, http.StatusOK, page{Kind: "login", Title: "Anmelden", Notice: hint(r)})
 }
 
 func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
@@ -203,6 +213,70 @@ func (s *Server) signOut(w http.ResponseWriter, r *http.Request) {
 	clearCookie(w, sessionCookie)
 	clearCookie(w, csrfCookie)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) deleteOwnAccount(w http.ResponseWriter, r *http.Request) {
+	if !s.acceptForm(w, r) {
+		return
+	}
+	acc, err := s.currentAccount(r)
+	if err != nil {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+	if acc.Role != store.RoleCustomer {
+		s.render(w, r, http.StatusForbidden, page{
+			Kind: "message", Title: "Berechtigung", Error: "Ein Kundenkonto löscht sich selbst",
+		})
+		return
+	}
+	if r.FormValue("confirm") != "ja" {
+		s.showDevices(w, r, acc, "", "Bitte das Löschen bestätigen.", "", http.StatusBadRequest, nil)
+		return
+	}
+	if err := s.deleteCustomer(r, acc.ID); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	clearCookie(w, sessionCookie)
+	clearCookie(w, csrfCookie)
+	http.Redirect(w, r, "/?hinweis=konto-weg", http.StatusSeeOther)
+}
+
+func (s *Server) deleteCustomerAccount(w http.ResponseWriter, r *http.Request) {
+	if !s.acceptForm(w, r) {
+		return
+	}
+	if _, ok := s.adminOnly(w, r); !ok {
+		return
+	}
+	owner, ok := s.customerFromPath(w, r)
+	if !ok {
+		return
+	}
+	if r.FormValue("confirm") != "ja" {
+		s.showDevices(w, r, owner, "", "Bitte das Löschen bestätigen.", "", http.StatusBadRequest, nil)
+		return
+	}
+	if err := s.deleteCustomer(r, owner.ID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			s.missingCustomer(w, r)
+			return
+		}
+		s.fail(w, r, err)
+		return
+	}
+	http.Redirect(w, r, "/?hinweis=konto-weg", http.StatusSeeOther)
+}
+
+func (s *Server) deleteCustomer(r *http.Request, accountID string) error {
+	if err := s.store.DeleteCustomer(r.Context(), accountID); err != nil {
+		return err
+	}
+	if err := s.removeCustomerMedia(accountID); err != nil {
+		slog.Error("kundenordner", "konto", accountID, "err", err)
+	}
+	return nil
 }
 
 func (s *Server) createCustomer(w http.ResponseWriter, r *http.Request) {
@@ -324,6 +398,95 @@ func (s *Server) pairCustomer(w http.ResponseWriter, r *http.Request) {
 	s.finishPair(w, r, owner, r.FormValue("code"), "/kunden/"+owner.ID+"/geraete?hinweis=gekoppelt")
 }
 
+func (s *Server) saveOwnDevice(w http.ResponseWriter, r *http.Request) {
+	if !s.acceptForm(w, r) {
+		return
+	}
+	acc, err := s.currentAccount(r)
+	if err != nil {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+	if acc.Role != store.RoleCustomer {
+		s.render(w, r, http.StatusForbidden, page{
+			Kind: "message", Title: "Berechtigung", Error: "Geräte gehören zu einem Kundenkonto",
+		})
+		return
+	}
+	s.saveDevice(w, r, acc, "/geraete")
+}
+
+func (s *Server) saveCustomerDevice(w http.ResponseWriter, r *http.Request) {
+	if !s.acceptForm(w, r) {
+		return
+	}
+	if _, ok := s.adminOnly(w, r); !ok {
+		return
+	}
+	owner, ok := s.customerFromPath(w, r)
+	if !ok {
+		return
+	}
+	s.saveDevice(w, r, owner, "/kunden/"+owner.ID+"/geraete")
+}
+
+func (s *Server) saveDevice(w http.ResponseWriter, r *http.Request, owner store.Account, base string) {
+	deviceID, ok := canonicalUUID(r.FormValue("device_id"))
+	if !ok {
+		s.showDevices(w, r, owner, "", "Gerät nicht gefunden", "", http.StatusNotFound, nil)
+		return
+	}
+	var err error
+	var hintKey string
+	switch r.FormValue("op") {
+	case "name":
+		name, msg := cleanDeviceName(r.FormValue("name"))
+		if msg != "" {
+			s.showDevices(w, r, owner, "", msg, "", http.StatusBadRequest, nil)
+			return
+		}
+		err = s.store.SetDeviceName(r.Context(), owner.ID, deviceID, name)
+		hintKey = "name"
+	case "delete":
+		err = s.store.DeleteDevice(r.Context(), owner.ID, deviceID)
+		hintKey = "geloescht"
+	case "adopt":
+		fromID, fromOK := canonicalUUID(r.FormValue("from_id"))
+		if !fromOK || fromID == deviceID {
+			s.showDevices(w, r, owner, "", "Ungültige Eingabe", "", http.StatusBadRequest, nil)
+			return
+		}
+		_, err = s.store.AdoptDevice(r.Context(), owner.ID, deviceID, fromID)
+		hintKey = "uebernommen"
+	default:
+		s.showDevices(w, r, owner, "", "Ungültige Eingabe", "", http.StatusBadRequest, nil)
+		return
+	}
+	if err != nil {
+		status, msg, known := deviceFailure(err)
+		if !known {
+			s.fail(w, r, err)
+			return
+		}
+		s.showDevices(w, r, owner, "", msg, "", status, nil)
+		return
+	}
+	http.Redirect(w, r, base+"?hinweis="+hintKey, http.StatusSeeOther)
+}
+
+func deviceFailure(err error) (int, string, bool) {
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return http.StatusNotFound, "Gerät nicht gefunden", true
+	case errors.Is(err, store.ErrNameTaken):
+		return http.StatusConflict, "Diesen Namen trägt schon ein Gerät. Den neuen Pi kannst du diesem Namen zuordnen.", true
+	case errors.Is(err, store.ErrUnnamed):
+		return http.StatusBadRequest, "Dieses Gerät hat noch keinen Namen", true
+	default:
+		return 0, "", false
+	}
+}
+
 func (s *Server) finishPair(w http.ResponseWriter, r *http.Request, owner store.Account, code, dest string) {
 	if _, err := s.pairInto(r.Context(), owner.ID, code); err != nil {
 		status, msg, ok := pairFailure(err)
@@ -385,7 +548,7 @@ func (s *Server) showCustomers(w http.ResponseWriter, r *http.Request, errText, 
 		rows = append(rows, customerRow{ID: acc.ID, Name: acc.Name, Email: acc.Email})
 	}
 	s.render(w, r, status, page{
-		Kind: "customers", Title: "Kunden", Error: errText,
+		Kind: "customers", Title: "Kunden", Notice: hint(r), Error: errText,
 		FormName: name, FormEmail: email, Customers: rows,
 	})
 }
@@ -413,15 +576,21 @@ func (s *Server) showDevices(w http.ResponseWriter, r *http.Request, owner store
 		return
 	}
 	action := "/koppeln"
+	deviceAction := "/geraete"
+	deleteAction := "/loeschen"
 	adsAction := "/werbung"
 	menu := ""
 	if viewer, err := s.currentAccount(r); err == nil && viewer.Role == store.RoleAdmin {
 		action = "/kunden/" + owner.ID + "/koppeln"
+		deviceAction = "/kunden/" + owner.ID + "/geraete"
+		deleteAction = "/kunden/" + owner.ID + "/loeschen"
 		adsAction = "/kunden/" + owner.ID + "/werbung"
 		menu = "/kunden/" + owner.ID
 	}
 	s.render(w, r, status, page{
 		Kind: "devices", Title: owner.Name, Notice: notice, Error: errText, Code: code, Action: action,
+		DeviceAction:   deviceAction,
+		DeleteAction:   deleteAction,
 		Focus:          customerRow{ID: owner.ID, Name: owner.Name, Email: owner.Email},
 		Devices:        rows,
 		AdsAction:      adsAction,
@@ -447,6 +616,7 @@ func (s *Server) showDevices(w http.ResponseWriter, r *http.Request, owner store
 		GroupName:      play.GroupName,
 		Media:          play.Media,
 		Loop:           play.Loop,
+		Playlists:      play.Playlists,
 		Schedule:       play.Schedule,
 	})
 }
@@ -472,19 +642,33 @@ func (s *Server) deviceRows(r *http.Request, accountID string) ([]deviceRow, err
 	if err != nil {
 		return nil, err
 	}
-	names := make(map[string]string, len(groups))
+	groupNames := make(map[string]string, len(groups))
 	for _, g := range groups {
-		names[g.ID] = g.Name
+		groupNames[g.ID] = g.Name
+	}
+	var named []nameChoice
+	for _, dev := range devs {
+		if dev.Name != "" {
+			named = append(named, nameChoice{ID: dev.ID, Name: dev.Name})
+		}
 	}
 	out := make([]deviceRow, 0, len(devs))
 	for _, dev := range devs {
+		var choices []nameChoice
+		for _, choice := range named {
+			if choice.ID != dev.ID {
+				choices = append(choices, choice)
+			}
+		}
 		out = append(out, deviceRow{
 			ID:          dev.ID,
-			Group:       names[dev.GroupID],
+			Name:        dev.Name,
+			Group:       groupNames[dev.GroupID],
 			Orientation: orientationLabel(dev),
 			Size:        screenLabel(dev),
 			Version:     softwareLabel(dev),
 			Seen:        s.seenLabel(dev.LastSeen),
+			Names:       choices,
 		})
 	}
 	return out, nil
@@ -554,6 +738,9 @@ func (s *Server) acceptForm(w http.ResponseWriter, r *http.Request) bool {
 func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, p page) {
 	p.CSRF = s.ensureCSRF(w, r)
 	p.Schedule.stamp(p.CSRF)
+	for i := range p.Playlists {
+		p.Playlists[i].Editor.CSRF = p.CSRF
+	}
 	if acc, err := s.currentAccount(r); err == nil {
 		p.Who = acc.Name
 		p.IsAdmin = acc.Role == store.RoleAdmin
@@ -646,8 +833,16 @@ func hint(r *http.Request) string {
 	switch r.URL.Query().Get("hinweis") {
 	case "konto":
 		return "Kundenkonto ist angelegt. Den Code vom Display hier eintragen."
+	case "konto-weg":
+		return "Kundenkonto ist gelöscht."
 	case "gekoppelt":
 		return "Gerät ist gekoppelt."
+	case "name":
+		return "Name ist gespeichert."
+	case "geloescht":
+		return "Gerät ist entfernt."
+	case "uebernommen":
+		return "Der Pi trägt jetzt den bisherigen Namen. Der alte Pi ist entfernt."
 	case "werbung":
 		return "Gewerbe und Werbung sind gespeichert."
 	case "bild":

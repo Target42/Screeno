@@ -38,7 +38,16 @@ type customerPlayback struct {
 	GroupName    string
 	Media        []mediaCard
 	Loop         []loopCard
+	Playlists    []playlistCard
 	Schedule     scheduleView
+}
+
+type playlistCard struct {
+	ID      string
+	Name    string
+	Default bool
+	Open    bool
+	Editor  loopEditor
 }
 
 type scheduleView struct {
@@ -47,33 +56,41 @@ type scheduleView struct {
 }
 
 type planCard struct {
-	ID     string
-	Name   string
-	Start  string
-	End    string
-	Days   []dayCard
-	Editor loopEditor
-}
-
-type dayCard struct {
-	CSRF       string
-	LoopAction string
-	PlanID     string
-	Weekday    int
-	Label      string
-	Mode       string
-	Open       bool
-	Windows    []windowCard
-	Media      []mediaCard
+	ID         string
+	Name       string
+	Start      string
+	End        string
+	PlaylistID string
+	Loops      []nameChoice
+	Days       []dayCard
 	Editor     loopEditor
 }
 
+type dayCard struct {
+	CSRF        string
+	LoopAction  string
+	PlanID      string
+	Weekday     int
+	Label       string
+	Summary     string
+	Mode        string
+	Choice      string
+	ChoiceLabel string
+	ShowWindows bool
+	Open        bool
+	Loops       []nameChoice
+	Windows     []windowCard
+	Media       []mediaCard
+	Editor      loopEditor
+}
+
 type windowCard struct {
-	ID     string
-	Name   string
-	Start  string
-	End    string
-	Editor loopEditor
+	ID           string
+	Name         string
+	Start        string
+	End          string
+	PlaylistName string
+	Editor       loopEditor
 }
 
 type loopEditor struct {
@@ -83,6 +100,7 @@ type loopEditor struct {
 	PlanID     string
 	Weekday    int
 	WindowID   string
+	PlaylistID string
 	Items      []loopCard
 	Media      []mediaCard
 	Empty      string
@@ -224,6 +242,9 @@ func (s *Server) editLoop(w http.ResponseWriter, r *http.Request, owner store.Ac
 	case "mode", "window", "window-delete", "period", "period-save", "period-delete":
 		s.editPlan(w, r, owner, group.ID, dest)
 		return
+	case "playlist", "playlist-rename", "playlist-delete":
+		s.editPlaylist(w, r, owner, group.ID, dest)
+		return
 	}
 	if r.FormValue("target") != "" {
 		s.editOwnedLoop(w, r, owner, group.ID, dest)
@@ -309,7 +330,62 @@ func (s *Server) customerPlayback(r *http.Request, owner store.Account) (custome
 		})
 	}
 	out.Schedule = scheduleCards(sch, names, out.Media, out.LoopAction)
+	openID := ""
+	if id := r.URL.Query().Get("offen"); validID(id) {
+		openID = id
+	}
+	out.Playlists = playlistCards(sch, names, out.Media, out.LoopAction, openID)
 	return out, nil
+}
+
+func (s *Server) editPlaylist(w http.ResponseWriter, r *http.Request, owner store.Account, groupID, dest string) {
+	msg := ""
+	var err error
+	switch r.FormValue("op") {
+	case "playlist":
+		name, nameMsg := formName(r.FormValue("name"))
+		if nameMsg != "" {
+			msg = nameMsg
+		} else {
+			created, createErr := s.store.CreatePlaylist(r.Context(), owner.ID, groupID, name)
+			err = createErr
+			if err == nil {
+				dest = withOpen(dest, created.ID)
+			}
+		}
+	case "playlist-rename":
+		id := strings.TrimSpace(r.FormValue("playlist_id"))
+		dest = withOpen(dest, id)
+		name, nameMsg := formName(r.FormValue("name"))
+		if !validID(id) {
+			msg = "Nicht gefunden"
+		} else if nameMsg != "" {
+			msg = nameMsg
+		} else {
+			err = s.store.RenamePlaylist(r.Context(), owner.ID, groupID, id, name)
+		}
+	case "playlist-delete":
+		id := strings.TrimSpace(r.FormValue("playlist_id"))
+		if !validID(id) {
+			msg = "Nicht gefunden"
+		} else {
+			err = s.store.DeletePlaylist(r.Context(), owner.ID, groupID, id)
+		}
+	default:
+		msg = "Ungültige Eingabe"
+	}
+	if msg == "" && err != nil {
+		msg = planMessage(err)
+		if msg == "" {
+			s.fail(w, r, err)
+			return
+		}
+	}
+	if msg != "" {
+		s.showDevices(w, r, owner, "", msg, "", http.StatusBadRequest, nil)
+		return
+	}
+	http.Redirect(w, r, dest, http.StatusSeeOther)
 }
 
 func (s *Server) editPlan(w http.ResponseWriter, r *http.Request, owner store.Account, groupID, dest string) {
@@ -318,19 +394,37 @@ func (s *Server) editPlan(w http.ResponseWriter, r *http.Request, owner store.Ac
 	switch r.FormValue("op") {
 	case "mode":
 		planID, weekday, okMsg := formPlanDay(r)
-		mode, modeMsg := formMode(r.FormValue("mode"))
+		raw := strings.TrimSpace(r.FormValue("mode"))
 		if okMsg != "" {
 			msg = okMsg
-		} else if modeMsg != "" {
-			msg = modeMsg
+		} else if validID(raw) {
+			err = s.store.SetDayPlaylist(r.Context(), owner.ID, planID, weekday, raw)
 		} else {
-			err = s.store.SetDayMode(r.Context(), owner.ID, planID, weekday, mode)
+			mode, modeMsg := formMode(raw)
+			if modeMsg != "" {
+				msg = modeMsg
+			} else {
+				err = s.store.SetDayMode(r.Context(), owner.ID, planID, weekday, mode)
+			}
 		}
 	case "window":
 		planID, weekday, dayMsg := formPlanDay(r)
 		name, nameMsg := formName(r.FormValue("name"))
 		start, end, clockMsg := formClock(r.FormValue("start"), r.FormValue("end"))
-		item, itemMsg := formSpot(r)
+		playlistID := strings.TrimSpace(r.FormValue("playlist_id"))
+		var items []store.LoopDraft
+		itemMsg := ""
+		if playlistID != "" {
+			if !validID(playlistID) {
+				itemMsg = "Nicht gefunden"
+			}
+		} else {
+			var item store.LoopDraft
+			item, itemMsg = formSpot(r)
+			if itemMsg == "" {
+				items = []store.LoopDraft{item}
+			}
+		}
 		switch {
 		case dayMsg != "":
 			msg = dayMsg
@@ -342,8 +436,8 @@ func (s *Server) editPlan(w http.ResponseWriter, r *http.Request, owner store.Ac
 			msg = itemMsg
 		default:
 			_, err = s.store.CreatePlanWindow(r.Context(), owner.ID, store.PlanWindow{
-				PlanID: planID, Name: name, Weekday: weekday, StartMinute: start, EndMinute: end,
-			}, []store.LoopDraft{item})
+				PlanID: planID, Name: name, Weekday: weekday, StartMinute: start, EndMinute: end, PlaylistID: playlistID,
+			}, items)
 		}
 	case "window-delete":
 		id := strings.TrimSpace(r.FormValue("window_id"))
@@ -354,23 +448,29 @@ func (s *Server) editPlan(w http.ResponseWriter, r *http.Request, owner store.Ac
 		}
 	case "period":
 		name, start, end, periodMsg := formPeriod(r)
+		playlistID := strings.TrimSpace(r.FormValue("playlist_id"))
 		if periodMsg != "" {
 			msg = periodMsg
+		} else if playlistID != "" && !validID(playlistID) {
+			msg = "Nicht gefunden"
 		} else {
 			_, err = s.store.CreatePeriod(r.Context(), owner.ID, store.Plan{
-				GroupID: groupID, Name: name, StartDate: start, EndDate: end,
+				GroupID: groupID, Name: name, StartDate: start, EndDate: end, PlaylistID: playlistID,
 			}, nil)
 		}
 	case "period-save":
 		planID := strings.TrimSpace(r.FormValue("plan_id"))
 		name, start, end, periodMsg := formPeriod(r)
+		playlistID := strings.TrimSpace(r.FormValue("playlist_id"))
 		if !validID(planID) {
 			msg = "Nicht gefunden"
 		} else if periodMsg != "" {
 			msg = periodMsg
+		} else if playlistID != "" && !validID(playlistID) {
+			msg = "Nicht gefunden"
 		} else {
 			_, err = s.store.UpdatePeriod(r.Context(), owner.ID, store.Plan{
-				ID: planID, GroupID: groupID, Name: name, StartDate: start, EndDate: end,
+				ID: planID, GroupID: groupID, Name: name, StartDate: start, EndDate: end, PlaylistID: playlistID,
 			}, nil, false)
 		}
 	case "period-delete":
@@ -406,6 +506,13 @@ func (s *Server) editOwnedLoop(w http.ResponseWriter, r *http.Request, owner sto
 	target := r.FormValue("target")
 	var rows []store.LoopRow
 	switch target {
+	case "playlist":
+		id := strings.TrimSpace(r.FormValue("playlist_id"))
+		if !validID(id) || playlistByID(sch, id) == nil {
+			s.showDevices(w, r, owner, "", "Nicht gefunden", "", http.StatusBadRequest, nil)
+			return
+		}
+		rows = sch.PlaylistLoops[id]
 	case "day":
 		planID, weekday, msg := formPlanDay(r)
 		if msg != "" {
@@ -437,6 +544,8 @@ func (s *Server) editOwnedLoop(w http.ResponseWriter, r *http.Request, owner sto
 		return
 	}
 	switch target {
+	case "playlist":
+		err = s.store.ReplacePlaylist(r.Context(), owner.ID, strings.TrimSpace(r.FormValue("playlist_id")), drafts)
 	case "day":
 		planID, weekday, _ := formPlanDay(r)
 		err = s.store.ReplaceDayLoop(r.Context(), owner.ID, planID, weekday, drafts)
@@ -457,7 +566,17 @@ func (s *Server) editOwnedLoop(w http.ResponseWriter, r *http.Request, owner sto
 		s.showDevices(w, r, owner, "", msg, "", http.StatusBadRequest, nil)
 		return
 	}
+	if target == "playlist" {
+		dest = withOpen(dest, strings.TrimSpace(r.FormValue("playlist_id")))
+	}
 	http.Redirect(w, r, dest, http.StatusSeeOther)
+}
+
+func withOpen(dest, id string) string {
+	if !validID(id) {
+		return dest
+	}
+	return dest + "&offen=" + id
 }
 
 func nextLoop(rows []store.LoopRow, r *http.Request) ([]store.LoopDraft, string) {
@@ -631,6 +750,12 @@ func planMessage(err error) string {
 		return "Der Tag hat keine eigene Schleife"
 	case errors.Is(err, store.ErrDate):
 		return "Datum ist ungültig"
+	case errors.Is(err, store.ErrPlaylistName):
+		return "Diesen Namen trägt schon eine Schleife"
+	case errors.Is(err, store.ErrPlaylistKept):
+		return "Diese Schleife ist die Vorgabe eines Plans"
+	case errors.Is(err, store.ErrTooManyPlaylists):
+		return "Zu viele Schleifen"
 	default:
 		return ""
 	}
@@ -640,6 +765,15 @@ func windowByID(sch store.Schedule, id string) *store.PlanWindow {
 	for i := range sch.Windows {
 		if sch.Windows[i].ID == id {
 			return &sch.Windows[i]
+		}
+	}
+	return nil
+}
+
+func playlistByID(sch store.Schedule, id string) *store.Playlist {
+	for i := range sch.Playlists {
+		if sch.Playlists[i].ID == id {
+			return &sch.Playlists[i]
 		}
 	}
 	return nil
@@ -667,10 +801,17 @@ func scheduleCards(sch store.Schedule, names map[string]string, media []mediaCar
 
 func planCards(plan store.Plan, sch store.Schedule, names map[string]string, media []mediaCard, action string, standing bool) planCard {
 	modes := map[int]string{}
+	assigned := map[int]string{}
 	for _, day := range sch.Days {
 		if day.PlanID == plan.ID {
 			modes[day.Weekday] = day.Mode
+			assigned[day.Weekday] = day.PlaylistID
 		}
+	}
+	loops := loopChoices(sch)
+	fallback := plan.PlaylistID
+	if fallback == "" && standing {
+		fallback = sch.Standing.PlaylistID
 	}
 	days := make([]dayCard, 7)
 	for weekday := 0; weekday < 7; weekday++ {
@@ -680,34 +821,94 @@ func planCards(plan store.Plan, sch store.Schedule, names map[string]string, med
 				continue
 			}
 			windows = append(windows, windowCard{
-				ID:    window.ID,
-				Name:  window.Name,
-				Start: schedule.FormatClock(window.StartMinute),
-				End:   schedule.FormatClock(window.EndMinute),
-				Editor: ownedEditor(action, "window", plan.ID, weekday, window.ID, sch.WindowLoops[window.ID], names, media,
-					"Die Uhrzeit hat noch kein Bild.", "Uhrzeit leeren"),
+				ID:           window.ID,
+				Name:         window.Name,
+				Start:        schedule.FormatClock(window.StartMinute),
+				End:          schedule.FormatClock(window.EndMinute),
+				PlaylistName: playlistLabel(sch, window.PlaylistID),
 			})
 		}
 		mode := modes[weekday]
+		choice := fallback
+		if mode == schedule.ModePrevious {
+			choice = schedule.ModePrevious
+		} else if assigned[weekday] != "" {
+			choice = assigned[weekday]
+		}
+		label := playlistLabel(sch, choice)
+		if choice == schedule.ModePrevious {
+			label = "Wie Vortag"
+		}
+		if label == "" {
+			if choice == "" {
+				label = "Keine"
+			} else {
+				label = "Standard"
+			}
+		}
+		summary := weekdayLabels[weekday] + " · " + label
+		switch len(windows) {
+		case 1:
+			summary += ", 1 Uhrzeit"
+		default:
+			if len(windows) > 1 {
+				summary += ", " + strconv.Itoa(len(windows)) + " Uhrzeiten"
+			}
+		}
 		days[weekday] = dayCard{
-			LoopAction: action,
-			PlanID:     plan.ID,
-			Weekday:    weekday,
-			Label:      weekdayLabels[weekday],
-			Mode:       mode,
-			Open:       mode == schedule.ModeOwn,
-			Windows:    windows,
-			Media:      media,
-			Editor: ownedEditor(action, "day", plan.ID, weekday, "", sch.DayLoops[store.DayKey(plan.ID, weekday)], names, media,
-				"Noch kein Bild an diesem Tag.", "Tagesschleife leeren"),
+			LoopAction:  action,
+			PlanID:      plan.ID,
+			Weekday:     weekday,
+			Label:       weekdayLabels[weekday],
+			Summary:     summary,
+			Mode:        mode,
+			Choice:      choice,
+			ChoiceLabel: label,
+			ShowWindows: choice != "" && choice != schedule.ModePrevious,
+			Open:        len(windows) > 0,
+			Loops:       loops,
+			Windows:     windows,
+			Media:       media,
 		}
 	}
-	card := planCard{ID: plan.ID, Name: plan.Name, Start: plan.StartDate, End: plan.EndDate, Days: days}
-	if !standing {
-		card.Editor = ownedEditor(action, "period", plan.ID, 0, "", sch.PlanLoops[plan.ID], names, media,
-			"Die Standard-Schleife dieses Zeitraums ist leer.", "Standard-Schleife leeren")
+	return planCard{
+		ID: plan.ID, Name: plan.Name, Start: plan.StartDate, End: plan.EndDate,
+		PlaylistID: plan.PlaylistID, Loops: loops, Days: days,
 	}
-	return card
+}
+
+func playlistCards(sch store.Schedule, names map[string]string, media []mediaCard, action, openID string) []playlistCard {
+	out := make([]playlistCard, 0, len(sch.Playlists))
+	for _, pl := range sch.Playlists {
+		editor := ownedEditor(action, "playlist", "", 0, "", sch.PlaylistLoops[pl.ID], names, media,
+			"Die Schleife ist leer.", "Schleife leeren")
+		editor.PlaylistID = pl.ID
+		out = append(out, playlistCard{
+			ID:      pl.ID,
+			Name:    pl.Name,
+			Default: pl.ID == sch.Standing.PlaylistID,
+			Open:    pl.ID == sch.Standing.PlaylistID || pl.ID == openID,
+			Editor:  editor,
+		})
+	}
+	return out
+}
+
+func loopChoices(sch store.Schedule) []nameChoice {
+	out := make([]nameChoice, 0, len(sch.Playlists))
+	for _, pl := range sch.Playlists {
+		out = append(out, nameChoice{ID: pl.ID, Name: pl.Name})
+	}
+	return out
+}
+
+func playlistLabel(sch store.Schedule, id string) string {
+	for _, pl := range sch.Playlists {
+		if pl.ID == id {
+			return pl.Name
+		}
+	}
+	return ""
 }
 
 func ownedEditor(action, target, planID string, weekday int, windowID string, rows []store.LoopRow, names map[string]string, media []mediaCard, empty, clear string) loopEditor {

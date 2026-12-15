@@ -23,7 +23,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const deviceCols = `id, secret, account_id, group_id, last_seen_at, paired_at, created_at, orientation, bottom_edge, address, latitude, longitude, timezone, screen_width, screen_height, software_version, board, software_built`
+const deviceCols = `id, secret, account_id, group_id, last_seen_at, paired_at, created_at, orientation, bottom_edge, address, latitude, longitude, timezone, screen_width, screen_height, software_version, board, software_built, name`
 
 const accountCols = `id, email, name, role, created_at, address, latitude, longitude, timezone`
 
@@ -52,6 +52,16 @@ var (
 	ErrDate = errors.New("store: date")
 	// ErrAdminExists heißt, es gibt schon einen Administrator.
 	ErrAdminExists = errors.New("store: admin exists")
+	// ErrNameTaken heißt, ein anderes Gerät dieses Kontos trägt den Namen schon.
+	ErrNameTaken = errors.New("store: name taken")
+	// ErrUnnamed heißt, das Gerät hat keinen Namen, den man zuordnen kann.
+	ErrUnnamed = errors.New("store: unnamed")
+	// ErrPlaylistName heißt, eine andere Schleife der Gruppe trägt den Namen schon.
+	ErrPlaylistName = errors.New("store: playlist name")
+	// ErrPlaylistKept heißt, die Schleife ist die Vorgabe eines Plans und bleibt.
+	ErrPlaylistKept = errors.New("store: playlist kept")
+	// ErrTooManyPlaylists heißt, die Gruppe hat schon die Obergrenze an Schleifen.
+	ErrTooManyPlaylists = errors.New("store: too many playlists")
 )
 
 const (
@@ -82,9 +92,11 @@ type Group struct {
 }
 
 // Device ist ein Pi. AccountID ist leer, solange er ungepaart ist.
+// Name ist die Bezeichnung des Kunden. Die ID bleibt die technische Kennung des Pis.
 // Place ist der gespeicherte Standort des Displays, Orientation die Ausrichtung.
 type Device struct {
 	ID              string
+	Name            string
 	Secret          string
 	AccountID       string
 	GroupID         string
@@ -223,6 +235,16 @@ func migrate(db *sql.DB) error {
 	}
 	if version < 9 {
 		if err := migrateV9(db); err != nil {
+			return err
+		}
+	}
+	if version < 10 {
+		if err := migrateV10(db); err != nil {
+			return err
+		}
+	}
+	if version < 11 {
+		if err := migrateV11(db); err != nil {
 			return err
 		}
 	}
@@ -366,6 +388,309 @@ func migrateV6(db *sql.DB) error {
 		}
 	}
 	return tx.Commit()
+}
+
+func migrateV10(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmts := []string{
+		`ALTER TABLE devices ADD COLUMN name TEXT NOT NULL DEFAULT ''`,
+		`INSERT INTO schema_migrations (version) VALUES (10)`,
+	}
+	for _, stmt := range stmts {
+		if _, err := tx.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate v10: %w", err)
+		}
+	}
+	return tx.Commit()
+}
+
+func migrateV11(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmts := []string{
+		`CREATE TABLE playlists (
+			id TEXT PRIMARY KEY,
+			group_id TEXT NOT NULL REFERENCES device_groups(id),
+			name TEXT NOT NULL,
+			created_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX idx_playlists_group ON playlists (group_id, created_at, id)`,
+		`ALTER TABLE loop_items ADD COLUMN playlist_id TEXT REFERENCES playlists(id)`,
+		`ALTER TABLE plan_days ADD COLUMN playlist_id TEXT REFERENCES playlists(id)`,
+		`ALTER TABLE plan_windows ADD COLUMN playlist_id TEXT REFERENCES playlists(id)`,
+		`ALTER TABLE plans ADD COLUMN playlist_id TEXT REFERENCES playlists(id)`,
+		`DROP INDEX idx_loop_standard`,
+		`CREATE UNIQUE INDEX idx_loop_standard ON loop_items (group_id, position) WHERE plan_id IS NULL AND weekday IS NULL AND window_id IS NULL AND playlist_id IS NULL`,
+		`CREATE UNIQUE INDEX idx_loop_playlist ON loop_items (playlist_id, position) WHERE playlist_id IS NOT NULL`,
+	}
+	for _, stmt := range stmts {
+		if _, err := tx.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate v11: %w", err)
+		}
+	}
+	if err := migrateNamedLoops(tx); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO schema_migrations (version) VALUES (11)`); err != nil {
+		return fmt.Errorf("migrate v11: %w", err)
+	}
+	return tx.Commit()
+}
+
+// migrateNamedLoops hebt vorhandene Schleifen in benannte Listen.
+// Die bisherige Standard-Schleife heißt „Standard“. Tage, Uhrzeiten und
+// Zeiträume mit eigenen Bildern bekommen eine Liste und verweisen nur noch darauf.
+func migrateNamedLoops(tx *sql.Tx) error {
+	rows, err := tx.Query(`SELECT id FROM device_groups ORDER BY created_at, id`)
+	if err != nil {
+		return fmt.Errorf("migrate v11: %w", err)
+	}
+	var groups []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return fmt.Errorf("migrate v11: %w", err)
+		}
+		groups = append(groups, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("migrate v11: %w", err)
+	}
+	rows.Close()
+
+	now := time.Now().UTC().UnixMilli()
+	for _, groupID := range groups {
+		used := map[string]struct{}{}
+		standardID := newID()
+		standardName := takePlaylistName(used, standardPlaylistName)
+		if _, err := tx.Exec(`
+			INSERT INTO playlists (id, group_id, name, created_at) VALUES (?, ?, ?, ?)`,
+			standardID, groupID, standardName, now); err != nil {
+			return fmt.Errorf("migrate v11: %w", err)
+		}
+		var planID string
+		err := tx.QueryRow(`SELECT id FROM plans WHERE group_id = ? AND start_date IS NULL`, groupID).Scan(&planID)
+		if errors.Is(err, sql.ErrNoRows) {
+			planID = newID()
+			if _, err := tx.Exec(`
+				INSERT INTO plans (id, group_id, name, start_date, end_date, created_at)
+				VALUES (?, ?, '', NULL, NULL, ?)`, planID, groupID, now); err != nil {
+				return fmt.Errorf("migrate v11: %w", err)
+			}
+		} else if err != nil {
+			return fmt.Errorf("migrate v11: %w", err)
+		}
+		if _, err := tx.Exec(`UPDATE plans SET playlist_id = ? WHERE id = ?`, standardID, planID); err != nil {
+			return fmt.Errorf("migrate v11: %w", err)
+		}
+		if _, err := tx.Exec(`
+			UPDATE loop_items SET playlist_id = ?
+			WHERE group_id = ? AND plan_id IS NULL AND weekday IS NULL AND window_id IS NULL AND playlist_id IS NULL`,
+			standardID, groupID); err != nil {
+			return fmt.Errorf("migrate v11: %w", err)
+		}
+		if err := migrateDayLoops(tx, groupID, used, now); err != nil {
+			return err
+		}
+		if err := migrateWindowLoops(tx, groupID, used, now); err != nil {
+			return err
+		}
+		if err := migratePeriodLoops(tx, groupID, used, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func migrateDayLoops(tx *sql.Tx, groupID string, used map[string]struct{}, now int64) error {
+	rows, err := tx.Query(`
+		SELECT d.plan_id, d.weekday, p.name
+		FROM plan_days d
+		JOIN plans p ON p.id = d.plan_id
+		WHERE p.group_id = ? AND d.mode = 'own' AND d.playlist_id IS NULL
+		ORDER BY p.start_date IS NULL DESC, d.plan_id, d.weekday`, groupID)
+	if err != nil {
+		return fmt.Errorf("migrate v11: %w", err)
+	}
+	defer rows.Close()
+	type dayRef struct {
+		planID  string
+		weekday int
+		plan    string
+	}
+	var days []dayRef
+	for rows.Next() {
+		var day dayRef
+		if err := rows.Scan(&day.planID, &day.weekday, &day.plan); err != nil {
+			return fmt.Errorf("migrate v11: %w", err)
+		}
+		days = append(days, day)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("migrate v11: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("migrate v11: %w", err)
+	}
+	for _, day := range days {
+		var n int
+		if err := tx.QueryRow(`
+			SELECT COUNT(*) FROM loop_items
+			WHERE plan_id = ? AND weekday = ? AND window_id IS NULL`, day.planID, day.weekday).Scan(&n); err != nil {
+			return fmt.Errorf("migrate v11: %w", err)
+		}
+		if n == 0 {
+			continue
+		}
+		base := "Schleife"
+		if day.weekday >= 0 && day.weekday < len(migrateWeekdayNames) {
+			base = migrateWeekdayNames[day.weekday]
+		}
+		if strings.TrimSpace(day.plan) != "" {
+			base = strings.TrimSpace(day.plan) + " " + base
+		}
+		id := newID()
+		name := takePlaylistName(used, base)
+		if _, err := tx.Exec(`
+			INSERT INTO playlists (id, group_id, name, created_at) VALUES (?, ?, ?, ?)`,
+			id, groupID, name, now); err != nil {
+			return fmt.Errorf("migrate v11: %w", err)
+		}
+		if _, err := tx.Exec(`
+			UPDATE loop_items SET playlist_id = ?, plan_id = NULL, weekday = NULL
+			WHERE plan_id = ? AND weekday = ? AND window_id IS NULL`,
+			id, day.planID, day.weekday); err != nil {
+			return fmt.Errorf("migrate v11: %w", err)
+		}
+		if _, err := tx.Exec(`
+			UPDATE plan_days SET playlist_id = ? WHERE plan_id = ? AND weekday = ?`,
+			id, day.planID, day.weekday); err != nil {
+			return fmt.Errorf("migrate v11: %w", err)
+		}
+	}
+	return nil
+}
+
+func migrateWindowLoops(tx *sql.Tx, groupID string, used map[string]struct{}, now int64) error {
+	rows, err := tx.Query(`
+		SELECT w.id, w.name
+		FROM plan_windows w
+		JOIN plans p ON p.id = w.plan_id
+		WHERE p.group_id = ? AND w.playlist_id IS NULL
+		ORDER BY w.created_at, w.id`, groupID)
+	if err != nil {
+		return fmt.Errorf("migrate v11: %w", err)
+	}
+	defer rows.Close()
+	type winRef struct {
+		id   string
+		name string
+	}
+	var wins []winRef
+	for rows.Next() {
+		var w winRef
+		if err := rows.Scan(&w.id, &w.name); err != nil {
+			return fmt.Errorf("migrate v11: %w", err)
+		}
+		wins = append(wins, w)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("migrate v11: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("migrate v11: %w", err)
+	}
+	for _, w := range wins {
+		var n int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM loop_items WHERE window_id = ?`, w.id).Scan(&n); err != nil {
+			return fmt.Errorf("migrate v11: %w", err)
+		}
+		if n == 0 {
+			continue
+		}
+		id := newID()
+		name := takePlaylistName(used, w.name)
+		if _, err := tx.Exec(`
+			INSERT INTO playlists (id, group_id, name, created_at) VALUES (?, ?, ?, ?)`,
+			id, groupID, name, now); err != nil {
+			return fmt.Errorf("migrate v11: %w", err)
+		}
+		if _, err := tx.Exec(`
+			UPDATE loop_items SET playlist_id = ?, window_id = NULL WHERE window_id = ?`,
+			id, w.id); err != nil {
+			return fmt.Errorf("migrate v11: %w", err)
+		}
+		if _, err := tx.Exec(`UPDATE plan_windows SET playlist_id = ? WHERE id = ?`, id, w.id); err != nil {
+			return fmt.Errorf("migrate v11: %w", err)
+		}
+	}
+	return nil
+}
+
+func migratePeriodLoops(tx *sql.Tx, groupID string, used map[string]struct{}, now int64) error {
+	rows, err := tx.Query(`
+		SELECT id, name FROM plans
+		WHERE group_id = ? AND start_date IS NOT NULL AND playlist_id IS NULL
+		ORDER BY start_date, id`, groupID)
+	if err != nil {
+		return fmt.Errorf("migrate v11: %w", err)
+	}
+	defer rows.Close()
+	type periodRef struct {
+		id   string
+		name string
+	}
+	var periods []periodRef
+	for rows.Next() {
+		var p periodRef
+		if err := rows.Scan(&p.id, &p.name); err != nil {
+			return fmt.Errorf("migrate v11: %w", err)
+		}
+		periods = append(periods, p)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("migrate v11: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("migrate v11: %w", err)
+	}
+	for _, p := range periods {
+		var n int
+		if err := tx.QueryRow(`
+			SELECT COUNT(*) FROM loop_items
+			WHERE plan_id = ? AND weekday IS NULL AND window_id IS NULL`, p.id).Scan(&n); err != nil {
+			return fmt.Errorf("migrate v11: %w", err)
+		}
+		if n == 0 {
+			continue
+		}
+		id := newID()
+		name := takePlaylistName(used, p.name)
+		if _, err := tx.Exec(`
+			INSERT INTO playlists (id, group_id, name, created_at) VALUES (?, ?, ?, ?)`,
+			id, groupID, name, now); err != nil {
+			return fmt.Errorf("migrate v11: %w", err)
+		}
+		if _, err := tx.Exec(`
+			UPDATE loop_items SET playlist_id = ?, plan_id = NULL
+			WHERE plan_id = ? AND weekday IS NULL AND window_id IS NULL`,
+			id, p.id); err != nil {
+			return fmt.Errorf("migrate v11: %w", err)
+		}
+		if _, err := tx.Exec(`UPDATE plans SET playlist_id = ? WHERE id = ?`, id, p.id); err != nil {
+			return fmt.Errorf("migrate v11: %w", err)
+		}
+	}
+	return nil
 }
 
 func migrateV9(db *sql.DB) error {
@@ -1025,13 +1350,13 @@ func (s *Store) Pair(ctx context.Context, deviceID, accountID, groupID string, n
 	return s.deviceByID(ctx, deviceID)
 }
 
-// Devices listet die gekoppelten Geräte des Accounts.
+// Devices listet die gekoppelten Geräte des Accounts, benannte zuerst.
 func (s *Store) Devices(ctx context.Context, accountID string) ([]Device, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT `+deviceCols+`
 		FROM devices
 		WHERE account_id = ?
-		ORDER BY created_at, id`, accountID)
+		ORDER BY (name = ''), name COLLATE NOCASE, created_at, id`, accountID)
 	if err != nil {
 		return nil, err
 	}
@@ -1135,6 +1460,182 @@ func (s *Store) AssignGroup(ctx context.Context, accountID, deviceID, groupID st
 	return tx.Commit()
 }
 
+// SetDeviceName setzt die Bezeichnung eines gekoppelten Geräts. Ein leerer Name löscht sie.
+// Derselbe Name, unabhängig von Großschreibung, darf pro Konto nur einmal vorkommen.
+func (s *Store) SetDeviceName(ctx context.Context, accountID, deviceID, name string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := deviceOnAccount(ctx, tx, accountID, deviceID); err != nil {
+		return err
+	}
+	if err := nameTaken(ctx, tx, accountID, name, deviceID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE devices SET name = ? WHERE id = ? AND account_id = ?`, name, deviceID, accountID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// DeleteCustomer entfernt ein Kundenkonto mit Geräten, Bildern, Schleifen und Sitzungen.
+// Ein Administratorkonto bleibt. Die Bilddateien löscht der Aufrufer danach aus dem Kundenordner.
+func (s *Store) DeleteCustomer(ctx context.Context, accountID string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var role string
+	err = tx.QueryRowContext(ctx, `SELECT role FROM accounts WHERE id = ?`, accountID).Scan(&role)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && role != RoleCustomer) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	groups := `SELECT id FROM device_groups WHERE account_id = ?`
+	steps := []struct {
+		query string
+		args  []any
+	}{
+		{`DELETE FROM loop_items WHERE group_id IN (` + groups + `)`, []any{accountID}},
+		{`DELETE FROM plans WHERE group_id IN (` + groups + `)`, []any{accountID}},
+		{`DELETE FROM playlists WHERE group_id IN (` + groups + `)`, []any{accountID}},
+		{`DELETE FROM devices WHERE account_id = ? OR group_id IN (` + groups + `)`, []any{accountID, accountID}},
+		{`DELETE FROM media WHERE account_id = ?`, []any{accountID}},
+		{`DELETE FROM device_groups WHERE account_id = ?`, []any{accountID}},
+		{`DELETE FROM sessions WHERE account_id = ?`, []any{accountID}},
+	}
+	for _, step := range steps {
+		if _, err := tx.ExecContext(ctx, step.query, step.args...); err != nil {
+			return err
+		}
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM accounts WHERE id = ? AND role = ?`, accountID, RoleCustomer)
+	if err != nil {
+		return err
+	}
+	if err := oneRow(res); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// DeleteDevice nimmt ein gekoppeltes Gerät vom Konto. Meldet sich der Pi wieder, ist er ungepaart.
+func (s *Store) DeleteDevice(ctx context.Context, accountID, deviceID string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM devices WHERE id = ? AND account_id = ?`, deviceID, accountID)
+	if err != nil {
+		return err
+	}
+	return oneRow(res)
+}
+
+// AdoptDevice gibt dem Gerät Namen, Gruppe, Standort und Ausrichtung eines anderen Geräts desselben Kontos.
+// Der bisherige Pi wird entfernt. Kennung, Geheimnis und Bildschirm des neuen Pis bleiben.
+func (s *Store) AdoptDevice(ctx context.Context, accountID, deviceID, fromID string) (Device, error) {
+	if deviceID == fromID {
+		return Device{}, ErrNotFound
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Device{}, err
+	}
+	defer tx.Rollback()
+	if _, err := deviceOnAccount(ctx, tx, accountID, deviceID); err != nil {
+		return Device{}, err
+	}
+	source, err := deviceOnAccount(ctx, tx, accountID, fromID)
+	if err != nil {
+		return Device{}, err
+	}
+	if source.Name == "" {
+		return Device{}, ErrUnnamed
+	}
+	if err := nameTaken(ctx, tx, accountID, source.Name, deviceID, fromID); err != nil {
+		return Device{}, err
+	}
+	var groupID, edge, address, timezone any
+	var latitude, longitude any
+	if source.GroupID != "" {
+		groupID = source.GroupID
+	}
+	if source.BottomEdge != "" {
+		edge = source.BottomEdge
+	}
+	if source.Place.Set {
+		address = source.Place.Address
+		latitude = source.Place.Latitude
+		longitude = source.Place.Longitude
+		timezone = source.Place.Timezone
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE devices
+		SET name = ?, group_id = ?, orientation = ?, bottom_edge = ?,
+		    address = ?, latitude = ?, longitude = ?, timezone = ?
+		WHERE id = ? AND account_id = ?`,
+		source.Name, groupID, source.Orientation, edge,
+		address, latitude, longitude, timezone, deviceID, accountID); err != nil {
+		return Device{}, err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM devices WHERE id = ? AND account_id = ?`, fromID, accountID)
+	if err != nil {
+		return Device{}, err
+	}
+	if err := oneRow(res); err != nil {
+		return Device{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Device{}, err
+	}
+	return s.deviceByID(ctx, deviceID)
+}
+
+func deviceOnAccount(ctx context.Context, tx *sql.Tx, accountID, deviceID string) (Device, error) {
+	d, err := scanDevice(tx.QueryRowContext(ctx, `SELECT `+deviceCols+` FROM devices WHERE id = ? AND account_id = ?`, deviceID, accountID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Device{}, ErrNotFound
+	}
+	return d, err
+}
+
+// nameTaken meldet ErrNameTaken, wenn ein anderes Gerät des Kontos den Namen schon trägt.
+func nameTaken(ctx context.Context, tx *sql.Tx, accountID, name string, except ...string) error {
+	if name == "" {
+		return nil
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT id, name FROM devices WHERE account_id = ? AND name <> ''`, accountID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, existing string
+		if err := rows.Scan(&id, &existing); err != nil {
+			return err
+		}
+		if skipped(id, except) {
+			continue
+		}
+		if strings.EqualFold(existing, name) {
+			return ErrNameTaken
+		}
+	}
+	return rows.Err()
+}
+
+func skipped(id string, except []string) bool {
+	for _, other := range except {
+		if id == other {
+			return true
+		}
+	}
+	return false
+}
+
 // InsertMedia speichert die Metadaten. Die Dateien schreibt der Aufrufer vorher.
 func (s *Store) InsertMedia(ctx context.Context, m Media) error {
 	var portrait any
@@ -1193,19 +1694,31 @@ func (s *Store) ReplaceLoop(ctx context.Context, accountID, groupID string, item
 	if err := ownGroup(ctx, tx, accountID, groupID); err != nil {
 		return err
 	}
+	if _, err := ensureDefaultPlaylist(ctx, tx, groupID, time.Now()); err != nil {
+		return err
+	}
 	if err := replaceStandard(ctx, tx, accountID, groupID, items); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-// Loop liest die Standard-Schleife einer Gruppe.
+// Loop liest die Standard-Schleife einer Gruppe. Das ist die Vorgabe des Wochenplans.
 func (s *Store) Loop(ctx context.Context, groupID string) ([]LoopRow, error) {
+	var playlistID sql.NullString
+	err := s.db.QueryRowContext(ctx, `
+		SELECT playlist_id FROM plans WHERE group_id = ? AND start_date IS NULL`, groupID).Scan(&playlistID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	if playlistID.Valid && playlistID.String != "" {
+		return loadPlaylist(ctx, s.db, playlistID.String)
+	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT li.position, li.media_id, li.duration_seconds, m.portrait_path
 		FROM loop_items li
 		JOIN media m ON m.id = li.media_id
-		WHERE li.group_id = ? AND li.plan_id IS NULL AND li.weekday IS NULL AND li.window_id IS NULL
+		WHERE li.group_id = ? AND li.plan_id IS NULL AND li.weekday IS NULL AND li.window_id IS NULL AND li.playlist_id IS NULL
 		ORDER BY li.position`, groupID)
 	if err != nil {
 		return nil, err
@@ -1267,7 +1780,7 @@ func scanDevice(sc scanner) (Device, error) {
 	var screenWidth, screenHeight sql.NullInt64
 	err := sc.Scan(&d.ID, &d.Secret, &account, &group, &last, &paired, &created,
 		&d.Orientation, &bottom, &address, &latitude, &longitude, &timezone,
-		&screenWidth, &screenHeight, &d.SoftwareVersion, &d.Board, &d.SoftwareBuilt)
+		&screenWidth, &screenHeight, &d.SoftwareVersion, &d.Board, &d.SoftwareBuilt, &d.Name)
 	if err != nil {
 		return Device{}, err
 	}

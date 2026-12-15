@@ -10,6 +10,7 @@
 //	POST   /v1/sessions
 //	DELETE /v1/sessions
 //	GET    /v1/me
+//	DELETE /v1/me
 //	PUT    /v1/location
 //	DELETE /v1/location
 //	GET    /v1/groups
@@ -33,6 +34,9 @@
 //	GET    /v1/media/{id}/landscape
 //	GET    /v1/media/{id}/portrait
 //	GET    /v1/devices
+//	PUT    /v1/devices/{id}/name
+//	DELETE /v1/devices/{id}
+//	POST   /v1/devices/{id}/adopt
 //	PUT    /v1/devices/{id}/group
 //	PUT    /v1/devices/{id}/orientation
 //	PUT    /v1/devices/{id}/location
@@ -96,6 +100,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /anmelden", s.signIn)
 	mux.HandleFunc("POST /abmelden", s.signOut)
 	mux.HandleFunc("POST /kunden", s.createCustomer)
+	mux.HandleFunc("POST /loeschen", s.deleteOwnAccount)
+	mux.HandleFunc("POST /kunden/{id}/loeschen", s.deleteCustomerAccount)
 	mux.HandleFunc("GET /kunden/{id}", s.customerPage)
 	mux.HandleFunc("GET /geraete", s.ownArea)
 	mux.HandleFunc("GET /bilder", s.ownArea)
@@ -107,6 +113,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /kunden/{id}/werbung", s.customerArea)
 	mux.HandleFunc("POST /kunden/{id}/koppeln", s.pairCustomer)
 	mux.HandleFunc("POST /kunden/{id}/werbung", s.saveCustomerAds)
+	mux.HandleFunc("POST /geraete", s.saveOwnDevice)
+	mux.HandleFunc("POST /kunden/{id}/geraete", s.saveCustomerDevice)
 	mux.HandleFunc("POST /koppeln", s.pairOwn)
 	mux.HandleFunc("POST /werbung", s.saveOwnAds)
 	mux.HandleFunc("POST /medien", s.uploadOwn)
@@ -118,6 +126,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/sessions", s.login)
 	mux.HandleFunc("DELETE /v1/sessions", s.logout)
 	mux.HandleFunc("GET /v1/me", s.me)
+	mux.HandleFunc("DELETE /v1/me", s.deleteMe)
 	mux.HandleFunc("PUT /v1/location", s.putAccountPlace)
 	mux.HandleFunc("DELETE /v1/location", s.deleteAccountPlace)
 	mux.HandleFunc("GET /v1/groups", s.listGroups)
@@ -141,6 +150,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/media/{id}/landscape", s.mediaFile("landscape"))
 	mux.HandleFunc("GET /v1/media/{id}/portrait", s.mediaFile("portrait"))
 	mux.HandleFunc("GET /v1/devices", s.listDevices)
+	mux.HandleFunc("PUT /v1/devices/{id}/name", s.putDeviceName)
+	mux.HandleFunc("DELETE /v1/devices/{id}", s.deleteDevice)
+	mux.HandleFunc("POST /v1/devices/{id}/adopt", s.adoptDevice)
 	mux.HandleFunc("PUT /v1/devices/{id}/group", s.assignGroup)
 	mux.HandleFunc("PUT /v1/devices/{id}/orientation", s.putOrientation)
 	mux.HandleFunc("PUT /v1/devices/{id}/location", s.putDevicePlace)

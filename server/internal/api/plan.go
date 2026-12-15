@@ -428,6 +428,15 @@ func writePlanStoreErr(w http.ResponseWriter, err error) bool {
 	case errors.Is(err, store.ErrDate):
 		writeErr(w, http.StatusBadRequest, "Datum ist ungültig")
 		return true
+	case errors.Is(err, store.ErrPlaylistName):
+		writeErr(w, http.StatusConflict, "Diesen Namen trägt schon eine Schleife")
+		return true
+	case errors.Is(err, store.ErrPlaylistKept):
+		writeErr(w, http.StatusBadRequest, "Diese Schleife ist die Vorgabe eines Plans")
+		return true
+	case errors.Is(err, store.ErrTooManyPlaylists):
+		writeErr(w, http.StatusBadRequest, "Zu viele Schleifen")
+		return true
 	default:
 		internal(w, err)
 		return true

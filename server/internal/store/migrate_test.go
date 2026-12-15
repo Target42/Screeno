@@ -59,6 +59,16 @@ func TestUpgradeFromV1KeepsStandardLoop(t *testing.T) {
 	if len(rows) != 1 || rows[0].MediaID != mediaID || rows[0].DurationSeconds != 10 {
 		t.Fatalf("loop %+v", rows)
 	}
+	var playlistName string
+	if err := st.db.QueryRow(`
+		SELECT pl.name FROM playlists pl
+		JOIN plans p ON p.playlist_id = pl.id
+		WHERE p.group_id = ? AND p.start_date IS NULL`, groupID).Scan(&playlistName); err != nil {
+		t.Fatal(err)
+	}
+	if playlistName != "Standard" {
+		t.Fatalf("playlist %s", playlistName)
+	}
 	var planID string
 	if err := st.db.QueryRow(`SELECT id FROM plans WHERE group_id = ? AND start_date IS NULL`, groupID).Scan(&planID); err != nil {
 		t.Fatal(err)
@@ -106,6 +116,13 @@ func TestUpgradeFromV1KeepsStandardLoop(t *testing.T) {
 	}
 	if screenWidth != 1 {
 		t.Fatal("screen size column missing after upgrade")
+	}
+	var deviceName int
+	if err := st.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('devices') WHERE name = 'name'`).Scan(&deviceName); err != nil {
+		t.Fatal(err)
+	}
+	if deviceName != 1 {
+		t.Fatal("device name column missing after upgrade")
 	}
 	var role string
 	if err := st.db.QueryRow(`SELECT role FROM accounts WHERE id = ?`, accountID).Scan(&role); err != nil {

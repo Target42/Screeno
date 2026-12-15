@@ -500,40 +500,48 @@ func TestBrowserPlansWeekdaysWindowsAndPeriods(t *testing.T) {
 	_, library = b.submitFile(base+"/medien", library, "mittag.png", pngBytes(t, 40, 30), http.StatusOK)
 	id := mediaID(t, library)
 	page := b.get(base+"/schleife", http.StatusOK)
-	if !strings.Contains(page, "Montag") || !strings.Contains(page, "Wie Vortag") || !strings.Contains(page, "Die Schleife ist leer") {
+	if !strings.Contains(page, "Montag") || !strings.Contains(page, "Wie Vortag") || !strings.Contains(page, "Die Schleife ist leer") || !strings.Contains(page, `class="picker"`) || !strings.Contains(page, "mittag.png") {
 		t.Fatalf("plan page: %s", page)
 	}
-	planID := hiddenValue(t, page, "plan_id")
+	planID := hiddenAfter(t, page, "<h2>Wochentage</h2>", "plan_id")
+	standardID := hiddenValue(t, page, "playlist_id")
 
 	_, page = b.submit(base+"/schleife", page, map[string]string{
-		"op": "mode", "plan_id": planID, "weekday": "0", "mode": "own",
+		"op": "playlist", "name": "Mittag",
 	}, http.StatusOK)
-	if !strings.Contains(page, `value="own" selected`) || !strings.Contains(page, "Noch kein Bild an diesem Tag.") {
-		t.Fatalf("monday: %s", page)
+	if !strings.Contains(page, "<summary>Mittag</summary>") || !detailsOpen(page, "Mittag") {
+		t.Fatalf("named loop: %s", page)
+	}
+	mittagID := hiddenAfter(t, page, "<summary>Mittag</summary>", "playlist_id")
+	_, page = b.submit(base+"/schleife", page, map[string]string{
+		"op": "add", "target": "playlist", "playlist_id": mittagID, "media_id": id, "seconds": "9",
+	}, http.StatusOK)
+	if !strings.Contains(page, "mittag.png") || !strings.Contains(page, `value="9"`) || !detailsOpen(page, "Mittag") {
+		t.Fatalf("named loop items: %s", page)
 	}
 	_, page = b.submit(base+"/schleife", page, map[string]string{
-		"op": "add", "target": "day", "plan_id": planID, "weekday": "0", "media_id": id, "seconds": "9",
+		"op": "mode", "plan_id": planID, "weekday": "0", "mode": mittagID,
 	}, http.StatusOK)
-	if !strings.Contains(page, "mittag.png") || !strings.Contains(page, `value="9"`) {
-		t.Fatalf("day loop: %s", page)
+	if !strings.Contains(page, "Montag · Mittag") || !strings.Contains(page, `value="`+mittagID+`" selected`) {
+		t.Fatalf("monday: %s", page)
 	}
 	_, rejected := b.submit(base+"/schleife", page, map[string]string{
 		"op": "window", "plan_id": planID, "weekday": "0", "name": "Nacht",
-		"start": "22:00", "end": "06:00", "media_id": id, "seconds": "8",
+		"start": "22:00", "end": "06:00", "playlist_id": mittagID,
 	}, http.StatusBadRequest)
 	if !strings.Contains(rejected, "Zeitfenster endet am selben Tag") {
 		t.Fatalf("overnight: %s", rejected)
 	}
 	_, page = b.submit(base+"/schleife", rejected, map[string]string{
 		"op": "window", "plan_id": planID, "weekday": "0", "name": "Mittagstisch",
-		"start": "11:00", "end": "13:00", "media_id": id, "seconds": "8",
+		"start": "11:00", "end": "13:00", "playlist_id": mittagID,
 	}, http.StatusOK)
 	if !strings.Contains(page, "Mittagstisch, 11:00") || !strings.Contains(page, "13:00") {
 		t.Fatalf("window: %s", page)
 	}
 	_, page = b.submit(base+"/schleife", page, map[string]string{
 		"op": "window", "plan_id": planID, "weekday": "0", "name": "Schluss",
-		"start": "22:00", "end": "00:00", "media_id": id, "seconds": "4",
+		"start": "22:00", "end": "00:00", "playlist_id": standardID,
 	}, http.StatusOK)
 	if !strings.Contains(page, "Schluss, 22:00") || !strings.Contains(page, "24:00") {
 		t.Fatalf("midnight: %s", page)
@@ -545,7 +553,7 @@ func TestBrowserPlansWeekdaysWindowsAndPeriods(t *testing.T) {
 		t.Fatalf("tuesday: %s", page)
 	}
 	_, page = b.submit(base+"/schleife", page, map[string]string{
-		"op": "period", "name": "Advent", "start": "2026-12-01", "end": "2026-12-14",
+		"op": "period", "name": "Advent", "start": "2026-12-01", "end": "2026-12-14", "playlist_id": standardID,
 	}, http.StatusOK)
 	if !strings.Contains(page, "Advent, 2026-12-01 bis 2026-12-14") || strings.Contains(page, "Noch kein Zeitraum.") {
 		t.Fatalf("period: %s", page)
@@ -556,6 +564,144 @@ func TestBrowserPlansWeekdaysWindowsAndPeriods(t *testing.T) {
 	if !strings.Contains(badDate, "Datum ist ungültig") {
 		t.Fatalf("dates: %s", badDate)
 	}
+}
+
+func TestBrowserDeviceName(t *testing.T) {
+	t.Parallel()
+	ts := start(t)
+	b := newBrowser(t, ts.URL)
+	setup := b.get("/", http.StatusOK)
+	_, home := b.submit("/einrichten", setup, map[string]string{
+		"name": "Plattform", "email": "leitung@example.de", "password": "admin-passwort",
+	}, http.StatusOK)
+	_, created := b.submit("/kunden", home, map[string]string{
+		"name": "Café Nord", "email": "nord@example.de", "password": "kunden-passwort",
+	}, http.StatusOK)
+	_, login := b.submit("/abmelden", created, nil, http.StatusOK)
+	_, page := b.submit("/anmelden", login, map[string]string{
+		"email": "nord@example.de", "password": "kunden-passwort",
+	}, http.StatusOK)
+
+	oldID, oldSecret := testDevice(t)
+	old := deviceClient{t: t, base: ts.URL, id: oldID, secret: oldSecret}
+	var hello struct {
+		PairingCode string `json:"pairing_code"`
+	}
+	old.json(http.MethodPost, "/v1/devices/hello", map[string]string{"id": oldID, "secret": oldSecret}, &hello, http.StatusOK)
+	_, page = b.submit("/koppeln", page, map[string]string{"code": hello.PairingCode}, http.StatusOK)
+	if !strings.Contains(page, "Ohne Namen") || !strings.Contains(page, oldID) || !strings.Contains(page, "Gerät löschen") || strings.Contains(page, "Bisherigen Namen zuordnen") {
+		t.Fatalf("unnamed: %s", page)
+	}
+
+	namedURL, page := b.submit("/geraete", page, map[string]string{
+		"op": "name", "device_id": oldID, "name": "  Theke   &   Bar  ",
+	}, http.StatusOK)
+	if !strings.Contains(namedURL.RawQuery, "hinweis=name") || !strings.Contains(page, "Name ist gespeichert") || !strings.Contains(page, "Theke &amp; Bar") {
+		t.Fatalf("named: %s\n%s", namedURL, page)
+	}
+
+	newID, newSecret := testDevice(t)
+	fresh := deviceClient{t: t, base: ts.URL, id: newID, secret: newSecret}
+	fresh.json(http.MethodPost, "/v1/devices/hello", map[string]string{"id": newID, "secret": newSecret}, &hello, http.StatusOK)
+	_, page = b.submit("/koppeln", page, map[string]string{"code": hello.PairingCode}, http.StatusOK)
+	if !strings.Contains(page, newID) || !strings.Contains(page, "Bisherigen Namen zuordnen") || !strings.Contains(page, oldID) {
+		t.Fatalf("second: %s", page)
+	}
+
+	_, clash := b.submit("/geraete", page, map[string]string{
+		"op": "name", "device_id": newID, "name": "theke & bar",
+	}, http.StatusConflict)
+	if !strings.Contains(clash, "diesem Namen zuordnen") {
+		t.Fatalf("clash: %s", clash)
+	}
+
+	adoptedURL, page := b.submit("/geraete", clash, map[string]string{
+		"op": "adopt", "device_id": newID, "from_id": oldID,
+	}, http.StatusOK)
+	if !strings.Contains(adoptedURL.RawQuery, "hinweis=uebernommen") || !strings.Contains(page, "Der alte Pi ist entfernt") || !strings.Contains(page, newID) || strings.Contains(page, oldID) || !strings.Contains(page, "Theke &amp; Bar") {
+		t.Fatalf("adopted: %s\n%s", adoptedURL, page)
+	}
+
+	goneURL, page := b.submit("/geraete", page, map[string]string{
+		"op": "delete", "device_id": newID,
+	}, http.StatusOK)
+	if !strings.Contains(goneURL.RawQuery, "hinweis=geloescht") || !strings.Contains(page, "Gerät ist entfernt") || !strings.Contains(page, "Noch kein Gerät") || strings.Contains(page, newID) {
+		t.Fatalf("deleted: %s\n%s", goneURL, page)
+	}
+}
+
+func TestBrowserDeleteCustomer(t *testing.T) {
+	t.Parallel()
+	ts := start(t)
+	b := newBrowser(t, ts.URL)
+	setup := b.get("/", http.StatusOK)
+	_, home := b.submit("/einrichten", setup, map[string]string{
+		"name": "Plattform", "email": "leitung@example.de", "password": "admin-passwort",
+	}, http.StatusOK)
+	_, forbidden := b.submit("/loeschen", home, map[string]string{"confirm": "ja"}, http.StatusForbidden)
+	if !strings.Contains(forbidden, "Ein Kundenkonto löscht sich selbst") {
+		t.Fatalf("admin: %s", forbidden)
+	}
+
+	loc, page := b.submit("/kunden", home, map[string]string{
+		"name": "Café Nord", "email": "nord@example.de", "password": "kunden-passwort",
+	}, http.StatusOK)
+	customerPath := strings.TrimSuffix(loc.Path, "/geraete")
+	if !strings.Contains(page, "Konto löschen") || !strings.Contains(page, `action="`+customerPath+`/loeschen"`) || !strings.Contains(page, "Kundenkonto löschen") {
+		t.Fatalf("admin form: %s", page)
+	}
+	_, missing := b.submit(customerPath+"/loeschen", page, nil, http.StatusBadRequest)
+	if !strings.Contains(missing, "Bitte das Löschen bestätigen") {
+		t.Fatalf("confirm: %s", missing)
+	}
+
+	_, login := b.submit("/abmelden", missing, nil, http.StatusOK)
+	_, own := b.submit("/anmelden", login, map[string]string{
+		"email": "nord@example.de", "password": "kunden-passwort",
+	}, http.StatusOK)
+	if !strings.Contains(own, `action="/loeschen"`) || !strings.Contains(own, ">Konto löschen<") {
+		t.Fatalf("customer form: %s", own)
+	}
+	goneURL, gone := b.submit("/loeschen", own, map[string]string{"confirm": "ja"}, http.StatusOK)
+	if !strings.Contains(goneURL.RawQuery, "hinweis=konto-weg") || !strings.Contains(gone, "Kundenkonto ist gelöscht") || !strings.Contains(gone, ">Anmelden<") {
+		t.Fatalf("gone: %s\n%s", goneURL, gone)
+	}
+
+	_, home = b.submit("/anmelden", gone, map[string]string{
+		"email": "leitung@example.de", "password": "admin-passwort",
+	}, http.StatusOK)
+	if strings.Contains(home, "Café Nord") {
+		t.Fatalf("still listed: %s", home)
+	}
+	loc, page = b.submit("/kunden", home, map[string]string{
+		"name": "Zweiter", "email": "zweiter@example.de", "password": "kunden-passwort",
+	}, http.StatusOK)
+	listURL, list := b.submit(strings.TrimSuffix(loc.Path, "/geraete")+"/loeschen", page, map[string]string{"confirm": "ja"}, http.StatusOK)
+	if !strings.Contains(listURL.RawQuery, "hinweis=konto-weg") || strings.Contains(list, "Zweiter") || !strings.Contains(list, "Kundenkonto ist gelöscht") {
+		t.Fatalf("admin delete: %s\n%s", listURL, list)
+	}
+}
+
+func detailsOpen(body, summary string) bool {
+	needle := "<summary>" + summary + "</summary>"
+	i := strings.Index(body, needle)
+	if i < 0 {
+		return false
+	}
+	start := strings.LastIndex(body[:i], "<details")
+	if start < 0 {
+		return false
+	}
+	return strings.Contains(body[start:i], " open")
+}
+
+func hiddenAfter(t *testing.T, body, marker, name string) string {
+	t.Helper()
+	i := strings.Index(body, marker)
+	if i < 0 {
+		t.Fatalf("%s missing: %s", marker, body)
+	}
+	return hiddenValue(t, body[i:], name)
 }
 
 func hiddenValue(t *testing.T, body, name string) string {

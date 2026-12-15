@@ -41,6 +41,7 @@
     }
     a { color: var(--accent); }
     .wrap { max-width: 40rem; margin: 0 auto; padding: 1.4rem 1.2rem 3rem; }
+    .wrap.wide { max-width: none; }
     .bar { display: flex; align-items: center; gap: 0.75rem; margin-bottom: 1.1rem; }
     .brand {
       display: inline-flex;
@@ -167,10 +168,14 @@
     th { color: var(--muted); font-size: 0.85rem; font-weight: 600; }
     code { font-family: ui-monospace, Consolas, monospace; font-size: 0.86em; word-break: break-all; }
     p.back { margin-top: 0; }
-    .library { display: grid; grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr)); gap: 0.8rem; margin-top: 0.8rem; }
-    .library article { border: 1px solid var(--line); border-radius: 10px; padding: 0.55rem; }
-    .library img, .spot img { background: #1c1915; object-fit: contain; border-radius: 6px; }
-    .library img { width: 100%; height: 6.75rem; }
+    .library, .picker { display: grid; gap: 0.8rem; margin-top: 0.8rem; }
+    .library { grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr)); }
+    .picker { grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr)); }
+    .library article, .picker article { border: 1px solid var(--line); border-radius: 10px; padding: 0.55rem; min-width: 0; }
+    .library img, .picker img, .spot img { background: #1c1915; object-fit: contain; border-radius: 6px; }
+    .library img, .picker img { width: 100%; height: 6.75rem; }
+    .picker p { margin: 0.4rem 0 0; font-size: 0.85rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .picker form { margin: 0; }
     .spot { display: flex; gap: 0.8rem; align-items: flex-start; padding: 0.7rem 0; border-bottom: 1px solid var(--line); }
     .spot img { width: 8rem; height: 4.5rem; flex: none; }
     .tools { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; margin-top: 0.45rem; }
@@ -179,6 +184,18 @@
     input.seconds { width: 4.5rem; }
     input.clock { width: 5.5rem; }
     input.date { width: 11rem; }
+    input.device-name, select.adopt, select.loop { width: min(18rem, 100%); }
+    article.device {
+      margin-top: 0.95rem;
+      padding-top: 0.85rem;
+      border-top: 1px solid var(--line);
+    }
+    article.device h3 { margin: 0; }
+    article.device h3.muted { font-weight: 500; }
+    article.device .meta { margin: 0.35rem 0 0; }
+    article.device details { margin-top: 0.7rem; }
+    article.device details summary { cursor: pointer; }
+    .card article.device > form button { margin-top: 0.7rem; }
     details.day { border-top: 1px solid var(--line); padding: 0.55rem 0; }
     details.day summary { cursor: pointer; font-weight: 600; }
     details.day h3 { font-size: 1rem; margin: 0.9rem 0 0.2rem; }
@@ -219,7 +236,7 @@
   </style>
 </head>
 <body>
-  <div class="wrap">
+  <div class="wrap{{if eq .Section "schleife"}} wide{{end}}">
     <header class="bar">
       <a class="brand" href="/">
         <svg class="mark" viewBox="0 0 46 32" aria-hidden="true">
@@ -304,6 +321,15 @@
           <a href="{{.MenuBase}}/schleife"{{if eq .Section "schleife"}} aria-current="page"{{end}}>Schleife</a>
           <a href="{{.MenuBase}}/werbung"{{if eq .Section "werbung"}} aria-current="page"{{end}}>Werbung</a>
         </nav>
+        <details class="day"{{if eq .Error "Bitte das Löschen bestätigen."}} open{{end}}>
+          <summary>Konto löschen</summary>
+          <p class="muted">Geräte, Bilder und die Schleife verschwinden mit dem Konto. Die Bilddateien dieses Kunden werden dabei gelöscht. Ein Pi kann danach neu gekoppelt werden.</p>
+          <form method="post" action="{{.DeleteAction}}">
+            {{template "csrf" .}}
+            <label class="check"><input type="checkbox" name="confirm" value="ja" required> Konto unwiderruflich löschen</label>
+            <button class="quiet" type="submit">{{if .IsAdmin}}Kundenkonto löschen{{else}}Konto löschen{{end}}</button>
+          </form>
+        </details>
       </section>
       {{if eq .Section "werbung"}}
       <section class="card">
@@ -553,68 +579,50 @@
       </section>
       {{else if eq .Section "schleife"}}
       <section class="card">
-        <h2>Schleife</h2>
-        <p class="muted">Standard-Schleife der Gruppe {{.GroupName}}. Ein Wochentag ohne eigene Schleife spielt sie. Die Geräte holen den Plan bei der nächsten Verbindung.</p>
-        {{if .Loop}}
-        {{range .Loop}}
-        <div class="spot">
-          <img src="{{.Preview}}" alt="{{.Name}}">
-          <div>
-            <p>{{.Name}}</p>
-            <form method="post" action="{{$.LoopAction}}" class="tools">
-              {{template "csrf" $}}
-              <input type="hidden" name="op" value="duration">
-              <input type="hidden" name="index" value="{{.Index}}">
-              <label>Sekunden <input class="seconds" type="number" name="seconds" min="1" max="30" value="{{.Seconds}}" required></label>
-              <button type="submit">Speichern</button>
-            </form>
-            <div class="tools">
-              {{if not .First}}
-              <form method="post" action="{{$.LoopAction}}">
-                {{template "csrf" $}}
-                <input type="hidden" name="op" value="up">
-                <input type="hidden" name="index" value="{{.Index}}">
-                <button class="quiet" type="submit">Nach oben</button>
-              </form>
-              {{end}}
-              {{if not .Last}}
-              <form method="post" action="{{$.LoopAction}}">
-                {{template "csrf" $}}
-                <input type="hidden" name="op" value="down">
-                <input type="hidden" name="index" value="{{.Index}}">
-                <button class="quiet" type="submit">Nach unten</button>
-              </form>
-              {{end}}
-              <form method="post" action="{{$.LoopAction}}">
-                {{template "csrf" $}}
-                <input type="hidden" name="op" value="remove">
-                <input type="hidden" name="index" value="{{.Index}}">
-                <button class="quiet" type="submit">Entfernen</button>
-              </form>
-            </div>
-          </div>
-        </div>
-        {{end}}
-        <form method="post" action="{{.LoopAction}}">
-          {{template "csrf" .}}
-          <input type="hidden" name="op" value="clear">
-          <button class="quiet" type="submit">Schleife leeren</button>
-        </form>
+        <h2>Schleifen</h2>
+        <p class="muted">Jede Schleife hat einen Namen und gehört zur Gruppe {{.GroupName}}. Die Bilder stehen nur hier. Ein Wochentag wählt danach nur den Namen. Die Geräte holen den Plan bei der nächsten Verbindung.</p>
+        {{range .Playlists}}
+        <details class="day"{{if .Open}} open{{end}}>
+          <summary>{{.Name}}</summary>
+          <form method="post" action="{{$.LoopAction}}" class="inline">
+            {{template "csrf" $}}
+            <input type="hidden" name="op" value="playlist-rename">
+            <input type="hidden" name="playlist_id" value="{{.ID}}">
+            <label>Name <input name="name" maxlength="120" required value="{{.Name}}"></label>
+            <button type="submit">Umbenennen</button>
+          </form>
+          {{template "loopEditor" .Editor}}
+          {{if not .Default}}
+          <form method="post" action="{{$.LoopAction}}">
+            {{template "csrf" $}}
+            <input type="hidden" name="op" value="playlist-delete">
+            <input type="hidden" name="playlist_id" value="{{.ID}}">
+            <button class="quiet" type="submit">Schleife löschen</button>
+          </form>
+          {{end}}
+        </details>
         {{else}}
-        <p class="muted">Die Schleife ist leer. Gekoppelte Displays zeigen die Eigenwerbung.</p>
+        <p class="muted">Die Schleife ist leer.</p>
         {{end}}
+        <form method="post" action="{{.LoopAction}}" class="inline">
+          {{template "csrf" .}}
+          <input type="hidden" name="op" value="playlist">
+          <label>Name <input name="name" maxlength="120" required placeholder="zum Beispiel Mittag"></label>
+          <button type="submit">Schleife anlegen</button>
+        </form>
       </section>
       <section class="card">
         <h2>Wochentage</h2>
-        <p class="muted">Ein Tag ohne Angabe spielt die Standard-Schleife. „Wie Vortag“ übernimmt den ganzen vorherigen Tag, samt seiner Uhrzeiten. Eine Uhrzeit ersetzt die Tagesschleife von ihrem Anfang bis vor ihrem Ende und endet am selben Tag.</p>
+        <p class="muted">Jedem Tag eine Schleife geben. „Wie Vortag“ übernimmt den vorherigen Tag, samt seiner Uhrzeiten. Eine Uhrzeit spielt von ihrem Anfang bis vor ihrem Ende eine andere Schleife und endet am selben Tag.</p>
         {{range .Schedule.Standing.Days}}
         {{template "weekday" .}}
         {{end}}
       </section>
       <section class="card">
         <h2>Zeiträume</h2>
-        <p class="muted">Ein Zeitraum gilt vom ersten bis zum letzten Tag. An diesen Tagen gilt nur dieser Plan. Liegen zwei Zeiträume auf einem Tag, gilt der kürzere. Sind beide gleich lang, gilt der mit dem späteren Anfang.</p>
+        <p class="muted">Ein Zeitraum gilt vom ersten bis zum letzten Tag. An diesen Tagen gilt nur dieser Plan, mit der Schleife, die hier gewählt ist. Liegen zwei Zeiträume auf einem Tag, gilt der kürzere. Sind beide gleich lang, gilt der mit dem späteren Anfang.</p>
         {{range .Schedule.Periods}}
+        {{$period := .}}
         <details class="day" open>
           <summary>{{.Name}}, {{.Start}} bis {{.End}}</summary>
           <form method="post" action="{{$.LoopAction}}" class="inline">
@@ -624,10 +632,14 @@
             <label>Name <input name="name" maxlength="120" required value="{{.Name}}"></label>
             <label>Von <input class="date" type="date" name="start" required value="{{.Start}}"></label>
             <label>Bis <input class="date" type="date" name="end" required value="{{.End}}"></label>
+            <label>Schleife
+              <select name="playlist_id">
+                {{if not $period.PlaylistID}}<option value="" selected>Keine</option>{{end}}
+                {{range .Loops}}<option value="{{.ID}}"{{if eq $period.PlaylistID .ID}} selected{{end}}>{{.Name}}</option>{{end}}
+              </select>
+            </label>
             <button type="submit">Speichern</button>
           </form>
-          <h3>Standard-Schleife</h3>
-          {{template "loopEditor" .Editor}}
           {{range .Days}}
           {{template "weekday" .}}
           {{end}}
@@ -647,33 +659,56 @@
           <label>Name <input name="name" maxlength="120" required></label>
           <label>Von <input class="date" type="date" name="start" required></label>
           <label>Bis <input class="date" type="date" name="end" required></label>
+          <label>Schleife
+            <select name="playlist_id" required>
+              {{range .Playlists}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
+            </select>
+          </label>
           <button type="submit">Zeitraum anlegen</button>
         </form>
       </section>
       {{else}}
       <section class="card">
         <h2>Geräte</h2>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr><th>Gerät</th><th>Gruppe</th><th>Bild</th><th>Ausrichtung</th><th>Version</th><th>Stand</th></tr>
-            </thead>
-            <tbody>
-              {{range .Devices}}
-              <tr>
-                <td><code>{{.ID}}</code></td>
-                <td>{{if .Group}}{{.Group}}{{else}}—{{end}}</td>
-                <td>{{.Size}}</td>
-                <td>{{.Orientation}}</td>
-                <td>{{.Version}}</td>
-                <td>{{.Seen}}</td>
-              </tr>
-              {{else}}
-              <tr><td colspan="6" class="muted">Noch kein Gerät an diesem Konto.</td></tr>
-              {{end}}
-            </tbody>
-          </table>
-        </div>
+        <p class="muted">Jedes Gerät bekommt einen Namen, zum Beispiel „Theke“. Die Kennung bleibt die technische ID. Wird ein Pi ausgetauscht, den neuen Pi koppeln und ihm den bisherigen Namen geben. Gruppe, Standort und Ausrichtung bleiben dabei erhalten, der alte Pi wird entfernt.</p>
+        {{range .Devices}}
+        <article class="device">
+          <h3{{if not .Name}} class="muted"{{end}}>{{if .Name}}{{.Name}}{{else}}Ohne Namen{{end}}</h3>
+          <p class="muted meta">Kennung <code>{{.ID}}</code> · {{if .Group}}{{.Group}}{{else}}—{{end}} · {{.Size}} · {{.Orientation}} · {{.Version}} · {{.Seen}}</p>
+          <form method="post" action="{{$.DeviceAction}}" class="inline">
+            {{template "csrf" $}}
+            <input type="hidden" name="op" value="name">
+            <input type="hidden" name="device_id" value="{{.ID}}">
+            <label for="name-{{.ID}}">Name <input id="name-{{.ID}}" class="device-name" name="name" maxlength="120" autocomplete="off" value="{{.Name}}" placeholder="zum Beispiel Theke"></label>
+            <button type="submit">Speichern</button>
+          </form>
+          {{if .Names}}
+          <details{{if not .Name}} open{{end}}>
+            <summary>Bisherigen Namen zuordnen</summary>
+            <form method="post" action="{{$.DeviceAction}}" class="inline">
+              {{template "csrf" $}}
+              <input type="hidden" name="op" value="adopt">
+              <input type="hidden" name="device_id" value="{{.ID}}">
+              <label>Name
+                <select class="adopt" name="from_id" required>
+                  {{range .Names}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
+                </select>
+              </label>
+              <button type="submit">Zuordnen</button>
+            </form>
+            <p class="muted">Der Pi mit diesem Namen wird entfernt. Gruppe, Standort und Ausrichtung gehen auf dieses Gerät über.</p>
+          </details>
+          {{end}}
+          <form method="post" action="{{$.DeviceAction}}">
+            {{template "csrf" $}}
+            <input type="hidden" name="op" value="delete">
+            <input type="hidden" name="device_id" value="{{.ID}}">
+            <button class="quiet" type="submit">Gerät löschen</button>
+          </form>
+        </article>
+        {{else}}
+        <p class="muted">Noch kein Gerät an diesem Konto.</p>
+        {{end}}
       </section>
       <section class="card">
         <h2>Gerät koppeln</h2>
@@ -700,26 +735,24 @@
 {{end}}
 {{define "weekday"}}
 <details class="day"{{if .Open}} open{{end}}>
-  <summary>{{.Label}}</summary>
+  <summary>{{.Summary}}</summary>
   <form method="post" action="{{.LoopAction}}" class="inline">
     {{template "csrf" .}}
     <input type="hidden" name="op" value="mode">
     <input type="hidden" name="plan_id" value="{{.PlanID}}">
     <input type="hidden" name="weekday" value="{{.Weekday}}">
     <label>Schleife
-      <select name="mode">
-        <option value=""{{if eq .Mode ""}} selected{{end}}>Standard</option>
-        <option value="previous"{{if eq .Mode "previous"}} selected{{end}}>Wie Vortag</option>
-        <option value="own"{{if eq .Mode "own"}} selected{{end}}>Eigene Schleife</option>
+      <select class="loop" name="mode">
+        {{if eq .Choice ""}}<option value="" selected>Keine</option>{{end}}
+        <option value="previous"{{if eq .Choice "previous"}} selected{{end}}>Wie Vortag</option>
+        {{range .Loops}}<option value="{{.ID}}"{{if eq $.Choice .ID}} selected{{end}}>{{.Name}}</option>{{end}}
       </select>
     </label>
     <button type="submit">Speichern</button>
   </form>
-  {{if eq .Mode "own"}}
-  {{template "loopEditor" .Editor}}
+  {{if .ShowWindows}}
   {{range .Windows}}
-  <h3>{{.Name}}, {{.Start}}–{{.End}}</h3>
-  {{template "loopEditor" .Editor}}
+  <h3>{{.Name}}, {{.Start}}–{{.End}}{{if .PlaylistName}} · {{.PlaylistName}}{{end}}</h3>
   <form method="post" action="{{$.LoopAction}}">
     {{template "csrf" $}}
     <input type="hidden" name="op" value="window-delete">
@@ -727,7 +760,7 @@
     <button class="quiet" type="submit">Uhrzeit löschen</button>
   </form>
   {{end}}
-  {{if .Media}}
+  {{if .Loops}}
   <form method="post" action="{{.LoopAction}}" class="inline">
     {{template "csrf" .}}
     <input type="hidden" name="op" value="window">
@@ -736,12 +769,11 @@
     <label>Name <input name="name" maxlength="120" required></label>
     <label>Von <input class="clock" name="start" required placeholder="11:00"></label>
     <label>Bis <input class="clock" name="end" required placeholder="13:00"></label>
-    <label>Bild
-      <select name="media_id" required>
-        {{range .Media}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
+    <label>Schleife
+      <select class="loop" name="playlist_id" required>
+        {{range .Loops}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
       </select>
     </label>
-    <label>Sekunden <input class="seconds" type="number" name="seconds" min="1" max="30" value="10" required></label>
     <button type="submit">Uhrzeit anlegen</button>
   </form>
   {{end}}
@@ -762,6 +794,7 @@
       <input type="hidden" name="plan_id" value="{{$.PlanID}}">
       <input type="hidden" name="weekday" value="{{$.Weekday}}">
       <input type="hidden" name="window_id" value="{{$.WindowID}}">
+      <input type="hidden" name="playlist_id" value="{{$.PlaylistID}}">
       <input type="hidden" name="index" value="{{.Index}}">
       <label>Sekunden <input class="seconds" type="number" name="seconds" min="1" max="30" value="{{.Seconds}}" required></label>
       <button type="submit">Speichern</button>
@@ -775,6 +808,7 @@
         <input type="hidden" name="plan_id" value="{{$.PlanID}}">
         <input type="hidden" name="weekday" value="{{$.Weekday}}">
         <input type="hidden" name="window_id" value="{{$.WindowID}}">
+      <input type="hidden" name="playlist_id" value="{{$.PlaylistID}}">
         <input type="hidden" name="index" value="{{.Index}}">
         <button class="quiet" type="submit">Nach oben</button>
       </form>
@@ -787,6 +821,7 @@
         <input type="hidden" name="plan_id" value="{{$.PlanID}}">
         <input type="hidden" name="weekday" value="{{$.Weekday}}">
         <input type="hidden" name="window_id" value="{{$.WindowID}}">
+      <input type="hidden" name="playlist_id" value="{{$.PlaylistID}}">
         <input type="hidden" name="index" value="{{.Index}}">
         <button class="quiet" type="submit">Nach unten</button>
       </form>
@@ -798,6 +833,7 @@
         <input type="hidden" name="plan_id" value="{{$.PlanID}}">
         <input type="hidden" name="weekday" value="{{$.Weekday}}">
         <input type="hidden" name="window_id" value="{{$.WindowID}}">
+      <input type="hidden" name="playlist_id" value="{{$.PlaylistID}}">
         <input type="hidden" name="index" value="{{.Index}}">
         <button class="quiet" type="submit">Entfernen</button>
       </form>
@@ -812,26 +848,35 @@
   <input type="hidden" name="plan_id" value="{{.PlanID}}">
   <input type="hidden" name="weekday" value="{{.Weekday}}">
   <input type="hidden" name="window_id" value="{{.WindowID}}">
+  <input type="hidden" name="playlist_id" value="{{.PlaylistID}}">
   <button class="quiet" type="submit">{{.ClearLabel}}</button>
 </form>
 {{else}}
 <p class="muted">{{.Empty}}</p>
 {{end}}
 {{if .Media}}
-<form method="post" action="{{.Action}}" class="inline">
-  {{template "csrf" .}}
-  <input type="hidden" name="op" value="add">
-  <input type="hidden" name="target" value="{{.Target}}">
-  <input type="hidden" name="plan_id" value="{{.PlanID}}">
-  <input type="hidden" name="weekday" value="{{.Weekday}}">
-  <input type="hidden" name="window_id" value="{{.WindowID}}">
-  <label>Bild
-    <select name="media_id" required>
-      {{range .Media}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
-    </select>
-  </label>
-  <label>Sekunden <input class="seconds" type="number" name="seconds" min="1" max="30" value="10" required></label>
-  <button type="submit">Hinzufügen</button>
-</form>
+<h3>Bild wählen</h3>
+<div class="picker">
+  {{range .Media}}
+  <article>
+    <img src="{{.Preview}}" alt="{{.Name}}">
+    <p title="{{.Name}}">{{.Name}}</p>
+    <form method="post" action="{{$.Action}}">
+      {{template "csrf" $}}
+      <input type="hidden" name="op" value="add">
+      <input type="hidden" name="target" value="{{$.Target}}">
+      <input type="hidden" name="plan_id" value="{{$.PlanID}}">
+      <input type="hidden" name="weekday" value="{{$.Weekday}}">
+      <input type="hidden" name="window_id" value="{{$.WindowID}}">
+      <input type="hidden" name="playlist_id" value="{{$.PlaylistID}}">
+      <input type="hidden" name="media_id" value="{{.ID}}">
+      <div class="tools">
+        <label>Sekunden <input class="seconds" type="number" name="seconds" min="1" max="30" value="10" required></label>
+        <button type="submit">Hinzufügen</button>
+      </div>
+    </form>
+  </article>
+  {{end}}
+</div>
 {{end}}
 {{end}}

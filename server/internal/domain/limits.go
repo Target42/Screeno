@@ -33,6 +33,9 @@ const (
 	// MaxPeriods begrenzt die Zeiträume einer Gruppe.
 	MaxPeriods = 24
 
+	// MaxPlaylists begrenzt die benannten Schleifen einer Gruppe.
+	MaxPlaylists = 48
+
 	// DefaultTimezone gilt, bis der Standort des Displays eine andere Zone schickt.
 	DefaultTimezone = "Europe/Berlin"
 
