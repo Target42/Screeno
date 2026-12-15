@@ -84,11 +84,7 @@ restore_p4() {
 trap 'restore_p4 || true; if [ "$ok" -ne 1 ]; then if [ "$started" -eq 1 ]; then say "Das Schreiben ist fehlgeschlagen. Die Karte ist unvollständig."; else say "Abbruch. Es wurde nichts geschrieben."; fi; fi; hold' EXIT
 
 is_version() {
-  [ "${#1}" -eq 12 ] || return 1
-  case "$1" in
-    *[!0-9a-f]*) return 1 ;;
-  esac
-  return 0
+  screeno_hex12 "$1"
 }
 
 part_num() {
@@ -197,6 +193,12 @@ stick_ver=$(tr -d '[:space:]' < "$root/screeno.version")
 if ! is_version "$stick_ver"; then
   stop "Die Version auf dem Stick fehlt."
 fi
+# Die Marke im Abbild gilt. Eine ältere Versionsdatei daneben verdeckt sie nicht.
+if xz_ver=$(screeno_xz_version "$root/screeno.img.xz" || true); then
+  if is_version "$xz_ver"; then
+    stick_ver=$xz_ver
+  fi
+fi
 
 CARD=/dev/mmcblk0
 src=$(awk -v m="$root" '$2==m {print $1; exit}' /proc/mounts)
@@ -268,6 +270,9 @@ fits=0
 ver_found=0
 ver_same=0
 ver_part=2
+boot_ver=
+env_ver=
+card_ver=
 if [ -b "$CARD" ]; then
   card=1
   disk=$(screeno_disk_id "$CARD")
@@ -304,6 +309,10 @@ if [ -b "$CARD" ]; then
       fi
     done
   fi
+  boot_ver=
+  if [ -n "$p1_dir" ] && [ -f "$p1_dir/screeno.version" ]; then
+    boot_ver=$(tr -d '[:space:]' < "$p1_dir/screeno.version")
+  fi
   if [ -n "$p1_dir" ] && [ -f "$p1_dir/screeno.slot" ]; then
     case "$(tr -d '[:space:]' < "$p1_dir/screeno.slot")" in
       B) ver_part=3 ;;
@@ -329,14 +338,8 @@ if [ -b "$CARD" ]; then
       identity=1
     fi
     if [ "$n" -eq "$ver_part" ] && [ -n "$dir" ] && [ -f "$dir/usr/share/screeno/build.env" ]; then
-      card_ver=$(awk -F= '$1=="GIT" { gsub(/[[:space:]]/, "", $2); print $2; exit }' \
+      env_ver=$(awk -F= '$1=="GIT" { gsub(/[[:space:]]/, "", $2); print $2; exit }' \
         "$dir/usr/share/screeno/build.env")
-      if is_version "$card_ver"; then
-        ver_found=1
-        if [ "$card_ver" = "$stick_ver" ]; then
-          ver_same=1
-        fi
-      fi
     fi
     if [ "$owned" -eq 1 ]; then
       umount "$mnt" || true
@@ -345,8 +348,27 @@ if [ -b "$CARD" ]; then
     [ "$n" -le 16 ] || break
   done
   rmdir "$mnt" 2>/dev/null || true
+  card_stamp=$(screeno_image_version "$CARD" || true)
+  if is_version "$card_stamp"; then
+    card_ver=$card_stamp
+  elif is_version "$boot_ver"; then
+    card_ver=$boot_ver
+  elif is_version "$env_ver"; then
+    card_ver=$env_ver
+  fi
+  if is_version "$card_ver"; then
+    ver_found=1
+    if [ "$card_ver" = "$stick_ver" ]; then
+      ver_same=1
+    fi
+  fi
 fi
 
+if [ "$ver_found" -eq 1 ]; then
+  say "Stick $stick_ver, Karte $card_ver."
+else
+  say "Stick $stick_ver, Karte ohne Version."
+fi
 choice=$(screeno_decide "$card" "$boot" "$identity" "$layout" "$data_ok" "$fits" "$ver_found" "$ver_same")
 case "$choice" in
   nocard) stop "Die Karte ist nicht mehr im Gerät. Es wurde nichts geschrieben." ;;
@@ -383,7 +405,11 @@ if [ "$choice" = keep ]; then
 fi
 
 if [ "$choice" = keep ]; then
-  say "Die Version auf der Karte ist eine andere. Boot und System werden neu geschrieben. Kopplung und Daten bleiben. Das Gerät eingeschaltet lassen."
+  if [ "$ver_found" -eq 1 ]; then
+    say "Die Version auf der Karte ist eine andere. Boot und System werden neu geschrieben. Kopplung und Daten bleiben. Das Gerät eingeschaltet lassen."
+  else
+    say "Die Version auf der Karte fehlt. Boot und System werden neu geschrieben. Kopplung und Daten bleiben. Das Gerät eingeschaltet lassen."
+  fi
 elif [ "$ver_found" -eq 1 ]; then
   say "Die Version auf der Karte ist eine andere. Die Karte wird beschrieben. Das Gerät eingeschaltet lassen."
 else

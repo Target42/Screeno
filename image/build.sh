@@ -493,7 +493,20 @@ prepare_boot() {
   fi
   cp "$BOOT/config.txt" "$BOOT/tryboot.txt"
   printf 'A\n' > "$BOOT/screeno.slot"
+  printf '%s\n' "$sha" > "$BOOT/screeno.version"
   rm -f "$BOOT/ssh" "$BOOT/userconf.txt" "$BOOT/userconf"
+  # Sektor 1 liegt vor der Bootpartition. Der Stick liest die Version dort,
+  # auch wenn die Systempartition sich nicht einhängen lässt.
+  case "$sha" in
+    [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+    *) echo "Version ist nicht zwölf Zeichen: $sha" >&2; exit 1 ;;
+  esac
+  local tmp
+  tmp=$(mktemp)
+  dd if=/dev/zero of="$tmp" bs=512 count=1 status=none
+  printf 'SCREENOVER%s' "$sha" | dd of="$tmp" bs=1 conv=notrunc status=none
+  dd if="$tmp" of="$card_loop" bs=512 seek=1 conv=notrunc status=none
+  rm -f "$tmp"
 }
 
 stash_dtbs() {

@@ -92,6 +92,10 @@ ver=$(tr -d '[:space:]' < "$DIR/screeno.version")
 case "$ver" in
   *[!0-9a-f]*) fail "Version ist keine Kennung" ;;
 esac
+# shellcheck disable=SC1091
+. "$ROOT/image/stick/decide.sh"
+stamp=$(screeno_xz_version "$DIR/screeno.img.xz" || true)
+[ "$stamp" = "$ver" ] || fail "Version im Abbild weicht ab"
 want=$((TOTAL_SECTORS * 512))
 got=$(tr -d '[:space:]' < "$DIR/screeno.img.size")
 [ "$got" = "$want" ] || fail "Größe $got, erwartet $want"

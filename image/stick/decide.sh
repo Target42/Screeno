@@ -2,8 +2,10 @@
 # Entscheidet, ob der Stick die SD-Karte beschreibt.
 # Eine andere Version auf einer lesbaren Screeno-Datenpartition schreibt
 # Boot und die Systempartitionen neu. Die Datenpartition bleibt.
-# Dieselbe Version bleibt. Eine startende Karte ohne Version bleibt.
-# Eine Screeno-Datenpartition, die sich nicht lesen lässt, bleibt ebenfalls.
+# Dieselbe Version bleibt. Fehlt die Version, gilt dasselbe, solange die
+# Datenpartition lesbar ist: der Stick hat dann etwas, das die Karte nicht
+# ausweist. Eine andere startende Karte bleibt. Eine Screeno-Datenpartition,
+# die sich nicht lesen lässt, bleibt ebenfalls.
 
 screeno_decide() {
   if [ "$#" -ne 8 ]; then
@@ -28,6 +30,16 @@ screeno_decide() {
     echo nocard
     return 0
   fi
+  if [ "$found" -eq 1 ] && [ "$same" -eq 1 ]; then
+    if [ "$boot" -eq 1 ]; then
+      echo boot
+      return 0
+    fi
+    if [ "$identity" -eq 1 ]; then
+      echo setup
+      return 0
+    fi
+  fi
   if [ "$found" -eq 1 ] && [ "$same" -eq 0 ]; then
     if [ "$layout" -eq 1 ] && [ "$data_ok" -eq 0 ]; then
       echo unreadable
@@ -42,6 +54,12 @@ screeno_decide() {
       return 0
     fi
     echo write
+    return 0
+  fi
+  # Screeno-Karte, Version fehlt oder ließ sich nicht lesen. Boot und System
+  # trotzdem neu schreiben, die Datenpartition bleibt.
+  if [ "$layout" -eq 1 ] && [ "$data_ok" -eq 1 ] && [ "$fits" -eq 1 ] && [ "$same" -eq 0 ]; then
+    echo keep
     return 0
   fi
   if [ "$boot" -eq 1 ]; then
@@ -138,6 +156,51 @@ screeno_disk_id() {
   printf '%s%s%s%s\n' "$4" "$3" "$2" "$1" | tr 'ABCDEF' 'abcdef'
 }
 
+# Zwölf kleine Hexzeichen, die Git-Kurzform der Version.
+screeno_hex12() {
+  [ "${#1}" -eq 12 ] || return 1
+  case "$1" in
+    *[!0-9a-f]*) return 1 ;;
+  esac
+  return 0
+}
+
+# Version aus Sektor 1. Die Marke steht vor der ersten Partition, damit der
+# Stick sie lesen kann, ohne die Systempartition einzuhängen.
+screeno_image_version() {
+  local tmp magic ver
+  tmp=$(mktemp)
+  if ! dd if="$1" of="$tmp" bs=512 skip=1 count=1 2>/dev/null; then
+    rm -f "$tmp"
+    return 1
+  fi
+  magic=$(dd if="$tmp" bs=1 count=10 2>/dev/null || true)
+  ver=$(dd if="$tmp" bs=1 skip=10 count=12 2>/dev/null || true)
+  rm -f "$tmp"
+  [ "$magic" = "SCREENOVER" ] || return 1
+  screeno_hex12 "$ver" || return 1
+  printf '%s\n' "$ver"
+}
+
+# Dieselbe Marke aus den ersten zwei Sektoren einer xz-Kartendatei.
+screeno_xz_version() {
+  local tmp pipe rc
+  tmp=$(mktemp)
+  pipe=0
+  case $(set -o | awk '$1=="pipefail" { print $2 }') in
+    on) pipe=1; set +o pipefail ;;
+  esac
+  # xz endet mit SIGPIPE, sobald die zwei Sektoren da sind.
+  xz -d -c "$1" 2>/dev/null | dd of="$tmp" bs=512 count=2 2>/dev/null || true
+  if [ "$pipe" -eq 1 ]; then
+    set -o pipefail
+  fi
+  screeno_image_version "$tmp"
+  rc=$?
+  rm -f "$tmp"
+  return "$rc"
+}
+
 if [ "${0##*/}" = "decide.sh" ]; then
   if [ "${1:-}" = "--test" ]; then
     fail=0
@@ -155,7 +218,8 @@ if [ "${0##*/}" = "decide.sh" ]; then
     expect small 1 0 0 0 1 0 0 0
     expect small 1 0 0 1 1 0 0 0
     expect write 1 0 0 0 1 1 0 0
-    expect write 1 0 0 1 1 1 0 0
+    expect keep 1 0 0 1 1 1 0 0
+    expect keep 1 1 1 1 1 1 0 0
     expect keep 1 1 1 1 1 1 1 0
     expect keep 1 0 1 1 1 1 1 0
     expect keep 1 0 0 1 1 1 1 0
@@ -231,6 +295,20 @@ if [ "${0##*/}" = "decide.sh" ]; then
       fail=1
     fi
     rm -f "$mbr"
+    stamp=$(mktemp)
+    dd if=/dev/zero of="$stamp" bs=512 count=2 >/dev/null 2>&1
+    printf 'SCREENOVERabcdef123456' | dd of="$stamp" bs=1 seek=512 conv=notrunc >/dev/null 2>&1
+    got=$(screeno_image_version "$stamp" || true)
+    if [ "$got" != "abcdef123456" ]; then
+      echo "Kartenversion ergab ${got:-leer}, erwartet abcdef123456" >&2
+      fail=1
+    fi
+    printf 'ANDEREMARKabcdef123456' | dd of="$stamp" bs=1 seek=512 conv=notrunc >/dev/null 2>&1
+    if screeno_image_version "$stamp" >/dev/null 2>&1; then
+      echo "falsche Marke lieferte eine Version" >&2
+      fail=1
+    fi
+    rm -f "$stamp"
     [ "$fail" -eq 0 ]
     echo "ok entscheiden"
     exit 0

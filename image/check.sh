@@ -12,6 +12,8 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 source "$ROOT/image/layout.env"
 # shellcheck disable=SC1091
 source "$ROOT/image/board.sh"
+# shellcheck disable=SC1091
+source "$ROOT/image/stick/decide.sh"
 IMG=$1
 UPDATE=$2
 SIG=$3
@@ -115,6 +117,13 @@ case "$cmdline" in
   *video=HDMI-A-*) fail "cmdline erzwingt eine Auflösung" ;;
 esac
 [ "$(tr -d '[:space:]' < "$MNT/boot/screeno.slot")" = A ] || fail "Slot ist nicht A"
+[ -s "$MNT/boot/screeno.version" ] || fail "Version auf der Bootpartition fehlt"
+bootver=$(tr -d '[:space:]' < "$MNT/boot/screeno.version")
+stamp=$(screeno_image_version "$IMG" || true)
+[ "$stamp" = "$bootver" ] || fail "Version auf der Bootpartition weicht ab"
+gitver=$(awk -F= '$1=="GIT" { gsub(/[[:space:]]/, "", $2); print $2; exit }' \
+  "$A/usr/share/screeno/build.env")
+[ "$stamp" = "$gitver" ] || fail "Version im System weicht ab"
 [ ! -e "$MNT/boot/ssh" ] || fail "SSH ist über die Bootpartition eingeschaltet"
 [ ! -e "$MNT/boot/userconf.txt" ] || fail "userconf liegt noch auf der Bootpartition"
 grep -q '^disable_splash=1$' "$MNT/boot/config.txt" || fail "disable_splash fehlt"
