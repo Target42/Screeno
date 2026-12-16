@@ -1,5 +1,7 @@
 # Screeno
 
+Idee und Vorteile für Leser ohne technischen Hintergrund: [Idee und Vorteile](doc/Idee.md).
+
 Screeno spielt Werbung und lokale Informationen auf Displays, die an einem Raspberry Pi 4 oder einem Raspberry Pi 5 hängen. Jeder Kunde hat einen Account auf dem zentralen Server. Von dort kommen Pläne, Medien und die Zuordnung der Geräte.
 
 Dieser Stand läuft auf dem Raspberry Pi 4. Das Image kennt auch den Pi 5.

@@ -54,7 +54,7 @@ fn parse(text: &str) -> Software {
     software
 }
 
-fn release_ok(value: &str) -> bool {
+pub(crate) fn release_ok(value: &str) -> bool {
     if value.is_empty() || value.len() > 14 {
         return false;
     }
@@ -126,9 +126,8 @@ mod tests {
 
     #[test]
     fn reads_release_board_and_time() {
-        let software = parse(
-            "RELEASE=1.0\nGIT=abcdef123456\nBUILT=2026-12-15T20:15:03+01:00\nBOARD=pi4\n",
-        );
+        let software =
+            parse("RELEASE=1.0\nGIT=abcdef123456\nBUILT=2026-12-15T20:15:03+01:00\nBOARD=pi4\n");
         assert_eq!(software.release, "1.0");
         assert_eq!(software.board, "pi4");
         assert_eq!(software.built, "2026-12-15T20:15:03+01:00");

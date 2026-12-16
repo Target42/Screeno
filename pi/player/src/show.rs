@@ -216,7 +216,10 @@ impl Show {
                     return None;
                 }
                 let left = duration - rest;
-                return Some((self.current[index].clone(), now + Duration::from_millis(left as u64)));
+                return Some((
+                    self.current[index].clone(),
+                    now + Duration::from_millis(left as u64),
+                ));
             }
             rest -= duration;
         }

@@ -4,6 +4,7 @@
 //! in den Framebuffer, in der Größe, die der Bildschirm anbietet. Auf einem
 //! Entwicklungsrechner öffnet er ein Fenster.
 
+mod alive;
 mod fb;
 mod show;
 #[cfg(feature = "window")]

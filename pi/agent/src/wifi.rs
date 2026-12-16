@@ -52,10 +52,7 @@ impl Setup {
     }
 
     pub fn ethernet(&self) -> bool {
-        *self
-            .ethernet
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
+        *self.ethernet.lock().unwrap_or_else(|err| err.into_inner())
     }
 }
 
@@ -364,10 +361,7 @@ impl LinuxRadio {
         if let Some(iface) = &self.iface {
             return Ok(iface.clone());
         }
-        let text = run(
-            "nmcli",
-            &["-t", "-f", "DEVICE,TYPE,STATE", "device"],
-        )?;
+        let text = run("nmcli", &["-t", "-f", "DEVICE,TYPE,STATE", "device"])?;
         let iface = wifi_device(&text).ok_or_else(|| "kein WLAN-Gerät".to_string())?;
         self.iface = Some(iface.clone());
         Ok(iface)
@@ -376,10 +370,7 @@ impl LinuxRadio {
 
 impl Radio for LinuxRadio {
     fn status(&mut self) -> Result<RadioStatus, String> {
-        let devices = run(
-            "nmcli",
-            &["-t", "-f", "DEVICE,TYPE,STATE", "device"],
-        )?;
+        let devices = run("nmcli", &["-t", "-f", "DEVICE,TYPE,STATE", "device"])?;
         if self.iface.is_none() {
             self.iface = wifi_device(&devices);
         }
@@ -482,16 +473,8 @@ impl Radio for LinuxRadio {
             run(
                 "nmcli",
                 &[
-                    "--wait",
-                    "25",
-                    "device",
-                    "wifi",
-                    "connect",
-                    ssid,
-                    "password",
-                    password,
-                    "ifname",
-                    &iface,
+                    "--wait", "25", "device", "wifi", "connect", ssid, "password", password,
+                    "ifname", &iface,
                 ],
             )?;
         }
@@ -572,7 +555,13 @@ fn saved_ssid() -> Option<String> {
         }
         let Ok(ssid) = run(
             "nmcli",
-            &["-g", "802-11-wireless.ssid", "connection", "show", &fields[0]],
+            &[
+                "-g",
+                "802-11-wireless.ssid",
+                "connection",
+                "show",
+                &fields[0],
+            ],
         ) else {
             continue;
         };
@@ -592,7 +581,13 @@ fn connection_name(ssid: &str) -> Option<String> {
         }
         let stored = run(
             "nmcli",
-            &["-g", "802-11-wireless.ssid", "connection", "show", &fields[0]],
+            &[
+                "-g",
+                "802-11-wireless.ssid",
+                "connection",
+                "show",
+                &fields[0],
+            ],
         )
         .unwrap_or_default();
         if stored.trim() == ssid {
@@ -766,10 +761,15 @@ pub fn parse_wpa_network(text: &str) -> Option<(String, String)> {
 
 fn unquote_wpa(value: &str) -> Option<String> {
     let value = value.trim();
-    if let Some(inner) = value.strip_prefix('"').and_then(|rest| rest.strip_suffix('"')) {
+    if let Some(inner) = value
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+    {
         return Some(inner.replace("\\\"", "\""));
     }
-    if value.len() % 2 == 0 && value.bytes().all(|byte| byte.is_ascii_hexdigit()) && !value.is_empty()
+    if value.len() % 2 == 0
+        && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && !value.is_empty()
     {
         let mut bytes = Vec::new();
         let chars = value.as_bytes();
@@ -826,7 +826,8 @@ BSS aa:bb:cc:dd:ee:04(on wlan0)
 
     #[test]
     fn a_wpa_config_yields_the_received_key() {
-        let text = "ctrl_interface=/run/screeno/wpa\nnetwork={\n\tssid=\"Heim\"\n\tpsk=\"richtig12\"\n}\n";
+        let text =
+            "ctrl_interface=/run/screeno/wpa\nnetwork={\n\tssid=\"Heim\"\n\tpsk=\"richtig12\"\n}\n";
         assert_eq!(
             parse_wpa_network(text),
             Some(("Heim".into(), "richtig12".into()))

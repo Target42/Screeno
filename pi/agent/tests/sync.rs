@@ -32,6 +32,12 @@ struct World {
     board: String,
     built: String,
     hello_body: String,
+    update_version: String,
+    update_board: String,
+    update_immediate: bool,
+    update_package: Vec<u8>,
+    update_signature: Vec<u8>,
+    update_offer: bool,
 }
 
 struct Temp {
@@ -65,6 +71,12 @@ fn pairs_then_downloads_and_keeps_the_loop_offline() {
         board: String::new(),
         built: String::new(),
         hello_body: String::new(),
+        update_version: String::new(),
+        update_board: String::new(),
+        update_immediate: false,
+        update_package: Vec::new(),
+        update_signature: Vec::new(),
+        update_offer: false,
     }));
     let stop = Arc::new(AtomicBool::new(false));
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -156,6 +168,14 @@ fn test_config(data: &Path, port: u16) -> Config {
         ready_every: Duration::ZERO,
         timeout: Duration::from_secs(2),
         build_env: data.join("build.env"),
+        boot: data.join("boot"),
+        update_key: data.join("update.pub"),
+        cmdline: data.join("cmdline"),
+        slot_a: data.join("slot-a"),
+        slot_b: data.join("slot-b"),
+        reboot: false,
+        image_bytes: 0,
+        openssl: PathBuf::from("openssl"),
     }
 }
 
@@ -212,6 +232,12 @@ fn reports_release_and_when_it_was_built() {
         board: String::new(),
         built: String::new(),
         hello_body: String::new(),
+        update_version: String::new(),
+        update_board: String::new(),
+        update_immediate: false,
+        update_package: Vec::new(),
+        update_signature: Vec::new(),
+        update_offer: false,
     }));
     let stop = Arc::new(AtomicBool::new(false));
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -233,8 +259,182 @@ fn reports_release_and_when_it_was_built() {
     assert_eq!(seen.built, "2026-12-15T20:15:03+01:00");
     assert!(seen.hello_body.contains(r#""version":"1.0""#));
     assert!(seen.hello_body.contains(r#""board":"pi5""#));
-    assert!(seen.hello_body.contains(r#""built":"2026-12-15T20:15:03+01:00""#));
+    assert!(seen
+        .hello_body
+        .contains(r#""built":"2026-12-15T20:15:03+01:00""#));
     assert!(!seen.hello_body.contains("abcdef123456"));
+}
+
+#[test]
+fn installs_a_signed_update_and_keeps_the_new_slot() {
+    let openssl = openssl_bin();
+
+    let dir = temp_dir();
+    Identity::new(DEVICE_ID, SECRET)
+        .unwrap()
+        .save(&dir.path.join("device.json"))
+        .unwrap();
+    let boot = dir.path.join("boot");
+    std::fs::create_dir_all(&boot).unwrap();
+    std::fs::write(
+        boot.join("cmdline.txt"),
+        "root=PARTUUID=5cee0001-02 quiet\n",
+    )
+    .unwrap();
+    std::fs::write(boot.join("config.txt"), "disable_splash=1\n").unwrap();
+    std::fs::write(boot.join("screeno.slot"), "A\n").unwrap();
+    std::fs::write(
+        dir.path.join("cmdline"),
+        "root=PARTUUID=5cee0001-02 quiet\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path.join("build.env"),
+        "RELEASE=1.0\nGIT=abcdef123456\nBUILT=2026-12-15T20:15:03+01:00\nBOARD=pi5\n",
+    )
+    .unwrap();
+
+    let raw = b"system-image-1.1";
+    let package = zstd::bulk::compress(raw, 3).unwrap();
+    let signature = sign_package(&openssl, &dir.path, &package);
+
+    let world = Arc::new(Mutex::new(World {
+        announced: false,
+        paired: true,
+        hellos: 0,
+        syncs: 0,
+        medias: 0,
+        png: Vec::new(),
+        screen_width: 0,
+        screen_height: 0,
+        version: String::new(),
+        board: String::new(),
+        built: String::new(),
+        hello_body: String::new(),
+        update_version: "1.1".into(),
+        update_board: "pi5".into(),
+        update_immediate: true,
+        update_package: package,
+        update_signature: signature,
+        update_offer: true,
+    }));
+    let stop = Arc::new(AtomicBool::new(false));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = {
+        let world = Arc::clone(&world);
+        let stop = Arc::clone(&stop);
+        thread::spawn(move || serve(listener, world, stop))
+    };
+
+    let mut cfg = test_config(&dir.path, port);
+    cfg.image_bytes = raw.len() as u64;
+    cfg.openssl = openssl;
+    let mut agent = Agent::start(cfg).unwrap();
+    agent.tick().unwrap();
+
+    assert_eq!(std::fs::read(dir.path.join("slot-b")).unwrap(), raw);
+    let cmdline = std::fs::read_to_string(boot.join("cmdline.txt")).unwrap();
+    assert!(cmdline.contains("5cee0001-02"), "{cmdline}");
+    let try_cmd = std::fs::read_to_string(boot.join("cmdline-try.txt")).unwrap();
+    assert!(try_cmd.contains("5cee0001-03"), "{try_cmd}");
+    let tryboot = std::fs::read_to_string(boot.join("tryboot.txt")).unwrap();
+    assert!(tryboot.contains("cmdline=cmdline-try.txt"), "{tryboot}");
+    assert!(tryboot.contains("disable_splash=1"), "{tryboot}");
+    assert_eq!(
+        std::fs::read_to_string(dir.path.join("reboot.action")).unwrap(),
+        "tryboot"
+    );
+    let state = std::fs::read_to_string(dir.path.join("update.json")).unwrap();
+    assert!(state.contains("trying"), "{state}");
+
+    std::fs::write(
+        dir.path.join("cmdline"),
+        "root=PARTUUID=5cee0001-03 quiet\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path.join("build.env"),
+        "RELEASE=1.1\nGIT=123456abcdef\nBUILT=2026-12-16T09:00:00+01:00\nBOARD=pi5\n",
+    )
+    .unwrap();
+    screeno_device::note_player(&dir.path);
+    agent.tick().unwrap();
+
+    let cmdline = std::fs::read_to_string(boot.join("cmdline.txt")).unwrap();
+    assert!(cmdline.contains("5cee0001-03"), "{cmdline}");
+    assert_eq!(
+        std::fs::read_to_string(boot.join("screeno.slot"))
+            .unwrap()
+            .trim(),
+        "B"
+    );
+    assert_eq!(
+        std::fs::read_to_string(boot.join("screeno.release"))
+            .unwrap()
+            .trim(),
+        "1.1"
+    );
+    assert!(!dir.path.join("update.json").exists());
+    assert!(!std::fs::read(dir.path.join("slot-a"))
+        .unwrap_or_default()
+        .starts_with(raw));
+
+    stop.store(true, Ordering::SeqCst);
+    server.join().unwrap();
+}
+
+fn openssl_bin() -> PathBuf {
+    if std::process::Command::new("openssl")
+        .arg("version")
+        .output()
+        .map(|out| out.status.success())
+        .unwrap_or(false)
+    {
+        return PathBuf::from("openssl");
+    }
+    let git = PathBuf::from(r"C:\Program Files\Git\usr\bin\openssl.exe");
+    assert!(git.is_file(), "openssl fehlt");
+    git
+}
+
+fn sign_package(openssl: &Path, dir: &Path, package: &[u8]) -> Vec<u8> {
+    let pkg = dir.join("package.zst");
+    std::fs::write(&pkg, package).unwrap();
+    let key = dir.join("signing.pem");
+    let pub_path = dir.join("update.pub");
+    let sig = dir.join("package.sig");
+    assert!(std::process::Command::new(openssl)
+        .args([
+            "genpkey",
+            "-algorithm",
+            "RSA",
+            "-pkeyopt",
+            "rsa_keygen_bits:2048",
+            "-out"
+        ])
+        .arg(&key)
+        .status()
+        .unwrap()
+        .success());
+    assert!(std::process::Command::new(openssl)
+        .args(["pkey", "-in"])
+        .arg(&key)
+        .args(["-pubout", "-out"])
+        .arg(&pub_path)
+        .status()
+        .unwrap()
+        .success());
+    assert!(std::process::Command::new(openssl)
+        .args(["dgst", "-sha256", "-sign"])
+        .arg(&key)
+        .arg("-out")
+        .arg(&sig)
+        .arg(&pkg)
+        .status()
+        .unwrap()
+        .success());
+    std::fs::read(sig).unwrap()
 }
 
 fn handle(mut stream: TcpStream, world: &Mutex<World>) -> std::io::Result<()> {
@@ -291,12 +491,33 @@ fn handle(mut stream: TcpStream, world: &Mutex<World>) -> std::io::Result<()> {
             );
         }
         let body = if state.paired {
-            paired_json()
+            paired_json(&state)
         } else {
             unpaired_json()
         };
         drop(state);
         return respond(&mut stream, 200, "application/json", &body);
+    }
+    if let Some(path) = first.strip_prefix("GET /v1/updates/") {
+        if header(&head, "X-Device-Id") != Some(DEVICE_ID) {
+            return respond(
+                &mut stream,
+                401,
+                "application/json",
+                br#"{"error":"Anmeldung fehlgeschlagen"}"#,
+            );
+        }
+        let path = path.split_whitespace().next().unwrap_or("");
+        let mut state = world.lock().unwrap();
+        let body = if path.ends_with("/signature") {
+            state.update_signature.clone()
+        } else {
+            let body = state.update_package.clone();
+            state.update_offer = false;
+            body
+        };
+        drop(state);
+        return respond(&mut stream, 200, "application/octet-stream", &body);
     }
     if first.starts_with("GET /v1/media/") {
         if header(&head, "X-Device-Secret").is_none() {
@@ -321,9 +542,28 @@ fn unpaired_json() -> Vec<u8> {
     .into_bytes()
 }
 
-fn paired_json() -> Vec<u8> {
+fn paired_json(state: &World) -> Vec<u8> {
+    if !state.update_offer && state.update_version.is_empty() {
+        return format!(
+            r#"{{"paired":true,"server_time":"{SERVER_TIME}","rotation_degrees":270,"loop_source":"standard","loop":[{{"duration_seconds":12,"url":"/v1/media/{MEDIA_ID}/portrait","fit":"contain"}}]}}"#
+        )
+        .into_bytes();
+    }
+    if !state.update_offer {
+        return format!(
+            r#"{{"paired":true,"server_time":"{SERVER_TIME}","timezone":"Europe/Berlin","rotation_degrees":0,"loop_source":"standard","loop":[]}}"#
+        )
+        .into_bytes();
+    }
+    let version = &state.update_version;
+    let board = &state.update_board;
+    let immediate = if state.update_immediate {
+        "true"
+    } else {
+        "false"
+    };
     format!(
-        r#"{{"paired":true,"server_time":"{SERVER_TIME}","rotation_degrees":270,"loop_source":"standard","loop":[{{"duration_seconds":12,"url":"/v1/media/{MEDIA_ID}/portrait","fit":"contain"}}]}}"#
+        r#"{{"paired":true,"server_time":"{SERVER_TIME}","timezone":"Europe/Berlin","rotation_degrees":0,"loop_source":"standard","loop":[],"update":{{"version":"{version}","board":"{board}","url":"/v1/updates/{version}/{board}","signature_url":"/v1/updates/{version}/{board}/signature","immediate":{immediate}}}}}"#
     )
     .into_bytes()
 }

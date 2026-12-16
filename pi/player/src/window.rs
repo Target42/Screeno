@@ -37,7 +37,9 @@ pub fn run(data: &Path, fullscreen: bool) -> Result<(), String> {
     let mut show = Show::new(width as u32, height as u32);
     let mut packed = Vec::new();
     let mut generation = u64::MAX;
+    let mut pulse = crate::alive::Pulse::new(data);
     while window.is_open() && !window.is_key_down(Key::Escape) {
+        pulse.tick();
         show.update(data, Instant::now());
         if show.generation() != generation {
             packed = pack_xrgb(show.frame(), width as u32, height as u32);

@@ -41,7 +41,9 @@ mod linux {
         }
         let mut show = Show::new(fb.width, fb.height);
         let mut generation = u64::MAX;
+        let mut pulse = crate::alive::Pulse::new(data);
         loop {
+            pulse.tick();
             show.update(data, Instant::now());
             if show.generation() != generation {
                 fb.present(show.frame())?;

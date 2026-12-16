@@ -6,7 +6,8 @@
 //! Der Player spielt damit weiter. Ohne Datei zeigt der Player das Logo.
 //! Mit LAN schreibt der Agent danach „Versuche mich zu verbinden“,
 //! bis der Server antwortet. Ohne LAN und ohne gespeichertes WLAN öffnet er das
-//! Einrichtungswlan und die lokale Seite.
+//! Einrichtungswlan und die lokale Seite. Ein angebotenes Update schreibt er auf
+//! die andere Systempartition und startet diesen Stand einmal.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -17,9 +18,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use screeno_device::{
     atomic_write, clamp_seconds, code, media_stem, next_screen, rotation_of, Clock, Fit, Identity,
-    Kind, Next, Plan, PlanDay, PlanPeriod, PlanWindow, Playback, Screen, Slide, SyncBody, SyncDay,
-    SyncItem, SyncPeriod, SyncSchedule, CONNECTING_NOTICE, DEVICE_FILE, PAIRING_FRESH, PLAYBACK_FILE,
-    SCREEN_FILE, ScreenSize,
+    Kind, Next, Plan, PlanDay, PlanPeriod, PlanWindow, Playback, Screen, ScreenSize, Slide,
+    SyncBody, SyncDay, SyncItem, SyncPeriod, SyncSchedule, CONNECTING_NOTICE, DEVICE_FILE,
+    PAIRING_FRESH, PLAYBACK_FILE, SCREEN_FILE,
 };
 
 /// Das Logo bleibt kurz stehen, bevor die LAN-Zeile es ablöst.
@@ -30,6 +31,7 @@ const BUILD_ENV: &str = "/usr/share/screeno/build.env";
 
 mod portal;
 mod software;
+mod update;
 mod wifi;
 
 use software::Software;
@@ -44,6 +46,16 @@ pub struct Config {
     pub ready_every: Duration,
     pub timeout: Duration,
     pub build_env: PathBuf,
+    pub boot: PathBuf,
+    pub update_key: PathBuf,
+    pub cmdline: PathBuf,
+    pub slot_a: PathBuf,
+    pub slot_b: PathBuf,
+    /// `reboot` führt den Neustart aus. Tests merken ihn sich nur.
+    pub reboot: bool,
+    /// `image_bytes` ist die Größe der Systempartition. 0 nimmt die entpackte Länge.
+    pub image_bytes: u64,
+    pub openssl: PathBuf,
 }
 
 impl Config {
@@ -56,6 +68,14 @@ impl Config {
             ready_every: Duration::from_secs(5 * 60),
             timeout: Duration::from_secs(15),
             build_env: PathBuf::from(env_or("SCREENO_BUILD_ENV", BUILD_ENV)),
+            boot: PathBuf::from("/boot/firmware"),
+            update_key: PathBuf::from("/usr/share/screeno/update.pub"),
+            cmdline: PathBuf::from("/proc/cmdline"),
+            slot_a: PathBuf::from("/dev/disk/by-partuuid/5cee0001-02"),
+            slot_b: PathBuf::from("/dev/disk/by-partuuid/5cee0001-03"),
+            reboot: true,
+            image_bytes: update::SYSTEM_BYTES,
+            openssl: PathBuf::from(env_or("SCREENO_OPENSSL", "openssl")),
         }
     }
 }
@@ -123,6 +143,7 @@ impl Agent {
     }
 
     pub fn tick(&mut self) -> Result<(), String> {
+        self.settle_trial();
         let hint = self.setup.hint();
         if self.due() {
             self.last_fetch = Some(Instant::now());
@@ -236,7 +257,11 @@ impl Agent {
             Fetch::Failed(err) => return Err(err),
         };
         let sync: SyncBody = serde_json::from_slice(&bytes).map_err(|e| format!("Antwort: {e}"))?;
-        self.apply(sync)
+        let update = sync.update.clone();
+        let timezone = sync.timezone.clone();
+        self.apply(sync)?;
+        self.follow_update(update.as_ref(), &timezone);
+        Ok(())
     }
 
     fn apply(&mut self, sync: SyncBody) -> Result<(), String> {
@@ -364,7 +389,9 @@ impl Agent {
             format!(" ({})", loop_source)
         };
         let note = match &playback.screen {
-            Screen::Plan { plan } => format!("gekoppelt, plan{source}, {} bilder", count_slides(plan)),
+            Screen::Plan { plan } => {
+                format!("gekoppelt, plan{source}, {} bilder", count_slides(plan))
+            }
             _ => format!("gekoppelt, keine schleife{source}"),
         };
         self.publish(playback, &keep)?;

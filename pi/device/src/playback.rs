@@ -14,6 +14,8 @@ use crate::frame::Fit;
 
 pub const DEVICE_FILE: &str = "device.json";
 pub const PLAYBACK_FILE: &str = "playback.json";
+/// Der Player schreibt diese Datei, solange er ein Bild ausgibt.
+pub const PLAYER_ALIVE: &str = "player.alive";
 
 /// Name des Einrichtungswlans, so wie das Display ihn zeigt.
 pub const SETUP_NOTICE: &str = "WLAN Screeno";
@@ -124,9 +126,7 @@ impl Playback {
     pub fn notice(rotation: i32, text: impl Into<String>) -> Self {
         Self {
             rotation_degrees: rotation,
-            screen: Screen::Notice {
-                text: text.into(),
-            },
+            screen: Screen::Notice { text: text.into() },
         }
     }
 
@@ -237,7 +237,12 @@ fn pick_period(periods: &[PlanPeriod], date: NaiveDate) -> Option<&PlanPeriod> {
     best
 }
 
-fn period_before(next: &PlanPeriod, current: &PlanPeriod, next_start: NaiveDate, next_end: NaiveDate) -> bool {
+fn period_before(
+    next: &PlanPeriod,
+    current: &PlanPeriod,
+    next_start: NaiveDate,
+    next_end: NaiveDate,
+) -> bool {
     let Some(cur_start) = date_of(&current.start) else {
         return true;
     };
@@ -292,6 +297,15 @@ pub fn clamp_seconds(seconds: u32) -> u32 {
         0 => 10,
         n => n.min(30),
     }
+}
+
+/// `note_player` merkt den Zeitpunkt, zu dem der Player zuletzt ein Bild ausgegeben hat.
+pub fn note_player(data: &Path) {
+    let secs = SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let _ = atomic_write(&data.join(PLAYER_ALIVE), secs.to_string().as_bytes());
 }
 
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -390,12 +404,30 @@ mod tests {
                 },
             ],
         };
-        assert_eq!(active_at(&plan, berlin(2026, 11, 25, 12, 30)).key, "week:wed:mittag");
-        assert_eq!(active_at(&plan, berlin(2026, 11, 25, 13, 0)).items[0].path, "day");
-        assert_eq!(active_at(&plan, berlin(2026, 11, 24, 12, 0)).items[0].path, "standard");
-        assert_eq!(active_at(&plan, berlin(2026, 12, 6, 8, 0)).items[0].path, "nikolaus");
-        assert_eq!(active_at(&plan, berlin(2026, 12, 12, 8, 0)).items[0].path, "markt");
-        assert_eq!(active_at(&plan, berlin(2026, 12, 3, 8, 0)).items[0].path, "advent");
+        assert_eq!(
+            active_at(&plan, berlin(2026, 11, 25, 12, 30)).key,
+            "week:wed:mittag"
+        );
+        assert_eq!(
+            active_at(&plan, berlin(2026, 11, 25, 13, 0)).items[0].path,
+            "day"
+        );
+        assert_eq!(
+            active_at(&plan, berlin(2026, 11, 24, 12, 0)).items[0].path,
+            "standard"
+        );
+        assert_eq!(
+            active_at(&plan, berlin(2026, 12, 6, 8, 0)).items[0].path,
+            "nikolaus"
+        );
+        assert_eq!(
+            active_at(&plan, berlin(2026, 12, 12, 8, 0)).items[0].path,
+            "markt"
+        );
+        assert_eq!(
+            active_at(&plan, berlin(2026, 12, 3, 8, 0)).items[0].path,
+            "advent"
+        );
     }
 
     fn slide(path: &str) -> Slide {

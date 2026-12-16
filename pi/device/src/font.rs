@@ -125,12 +125,15 @@ mod tests {
 
     #[test]
     fn wlan_notices_fit_on_the_display() {
-        for text in [crate::SETUP_NOTICE, crate::WPS_NOTICE, crate::CONNECTING_NOTICE] {
-            assert!(
-                text.chars().all(|ch| rows(ch).is_some()),
-                "{text}"
-            );
-            assert!(text.chars().any(|ch| rows(ch).unwrap().iter().any(|row| *row != 0)));
+        for text in [
+            crate::SETUP_NOTICE,
+            crate::WPS_NOTICE,
+            crate::CONNECTING_NOTICE,
+        ] {
+            assert!(text.chars().all(|ch| rows(ch).is_some()), "{text}");
+            assert!(text
+                .chars()
+                .any(|ch| rows(ch).unwrap().iter().any(|row| *row != 0)));
         }
     }
 }

@@ -34,6 +34,23 @@ pub struct SyncBody {
     pub items: Vec<SyncItem>,
     #[serde(default)]
     pub schedule: Option<SyncSchedule>,
+    #[serde(default)]
+    pub update: Option<SyncUpdate>,
+}
+
+/// Angebot aus `GET /v1/sync`. Der Agent lädt Paket und Signatur selbst.
+#[derive(Clone, Debug, Deserialize)]
+pub struct SyncUpdate {
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub board: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub signature_url: String,
+    #[serde(default)]
+    pub immediate: bool,
 }
 
 #[derive(Debug, Deserialize)]

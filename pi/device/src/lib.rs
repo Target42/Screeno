@@ -17,13 +17,14 @@ pub use clock::{parse_rfc3339, Clock};
 pub use frame::{compose_image, compose_text, decode_image, Fit, Rgba, FRAME_H, FRAME_W};
 pub use identity::Identity;
 pub use playback::{
-    active_at, atomic_write, clamp_seconds, Active, Plan, PlanDay, PlanPeriod, PlanWindow, Playback,
-    Screen, Slide, CONNECTING_NOTICE, DEVICE_FILE, PLAYBACK_FILE, SETUP_NOTICE, WPS_NOTICE,
+    active_at, atomic_write, clamp_seconds, note_player, Active, Plan, PlanDay, PlanPeriod,
+    PlanWindow, Playback, Screen, Slide, CONNECTING_NOTICE, DEVICE_FILE, PLAYBACK_FILE,
+    PLAYER_ALIVE, SETUP_NOTICE, WPS_NOTICE,
 };
 pub use screen::{ScreenSize, SCREEN_FILE};
 pub use sync::{
     media_stem, next_screen, rotation_of, Kind, Next, SyncBody, SyncDay, SyncItem, SyncPeriod,
-    SyncSchedule, SyncWindow,
+    SyncSchedule, SyncUpdate, SyncWindow,
 };
 pub use totp::{canonical_secret, code};
 

@@ -72,9 +72,9 @@ impl Drop for Server {
     fn drop(&mut self) {
         self.run.store(false, Ordering::Relaxed);
         // connect_timeout needs a SocketAddr. Build it without `?` in drop.
-        let addr: std::net::SocketAddr = format!("{AP_ADDR}:80").parse().unwrap_or_else(|_| {
-            std::net::SocketAddr::from(([127, 0, 0, 1], 9))
-        });
+        let addr: std::net::SocketAddr = format!("{AP_ADDR}:80")
+            .parse()
+            .unwrap_or_else(|_| std::net::SocketAddr::from(([127, 0, 0, 1], 9)));
         let _ = TcpStream::connect_timeout(&addr, Duration::from_millis(200));
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -96,10 +96,7 @@ fn serve(
                 let _ = sock.set_read_timeout(Some(Duration::from_secs(5)));
                 let _ = sock.set_write_timeout(Some(Duration::from_secs(5)));
                 if let Ok((method, path, body)) = read_request(&mut sock) {
-                    let current = view
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .clone();
+                    let current = view.lock().unwrap_or_else(|e| e.into_inner()).clone();
                     let outcome = respond(&method, &path, &body, &current);
                     if let Some(action) = outcome.action.clone() {
                         actions
@@ -144,7 +141,11 @@ fn connect(body: &str, view: &View) -> Outcome {
     let ssid = form_value(body, "netz").unwrap_or_default();
     let password = form_value(body, "passwort").unwrap_or_default();
     let Some(net) = view.networks.iter().find(|net| net.ssid == ssid) else {
-        return page(view, Face::Form, Some("Das Netz ist nicht mehr in der Liste."));
+        return page(
+            view,
+            Face::Form,
+            Some("Das Netz ist nicht mehr in der Liste."),
+        );
     };
     if !valid_ssid(&ssid) {
         return page(view, Face::Form, Some("Der Name des Netzes ist ungültig."));
@@ -152,11 +153,7 @@ fn connect(body: &str, view: &View) -> Outcome {
     if net.secured {
         let len = password.chars().count();
         if !(8..=63).contains(&len) {
-            return page(
-                view,
-                Face::Form,
-                Some("Das Passwort hat 8 bis 63 Zeichen."),
-            );
+            return page(view, Face::Form, Some("Das Passwort hat 8 bis 63 Zeichen."));
         }
     }
     page(
@@ -169,7 +166,11 @@ fn connect(body: &str, view: &View) -> Outcome {
 
 fn wps(view: &View) -> Outcome {
     if !view.networks.iter().any(|net| net.wps) {
-        return page(view, Face::Form, Some("Kein sichtbares Netz bietet WPS an."));
+        return page(
+            view,
+            Face::Form,
+            Some("Kein sichtbares Netz bietet WPS an."),
+        );
     }
     page(view, Face::Wps, None).with(Action::Wps)
 }
