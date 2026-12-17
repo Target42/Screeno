@@ -73,6 +73,7 @@ type page struct {
 	PortW          int
 	PortH          int
 	LoopAction     string
+	PlanAction     string
 	GroupName      string
 	Media          []mediaCard
 	Loop           []loopCard
@@ -613,6 +614,7 @@ func (s *Server) showDevices(w http.ResponseWriter, r *http.Request, owner store
 		PortW:          portW,
 		PortH:          portH,
 		LoopAction:     play.LoopAction,
+		PlanAction:     play.PlanAction,
 		GroupName:      play.GroupName,
 		Media:          play.Media,
 		Loop:           play.Loop,
@@ -822,6 +824,8 @@ func accountSection(path string) string {
 		return "bilder"
 	case strings.HasSuffix(path, "/schleife"):
 		return "schleife"
+	case strings.HasSuffix(path, "/spielplan"):
+		return "spielplan"
 	case strings.HasSuffix(path, "/werbung"):
 		return "werbung"
 	default:
@@ -849,10 +853,16 @@ func hint(r *http.Request) string {
 		return "Bild ist hochgeladen."
 	case "bilder":
 		return "Bilder sind hochgeladen."
+	case "video":
+		return "Video ist hochgeladen."
+	case "videos":
+		return "Videos sind hochgeladen."
 	case "teil":
 		return "Nicht jede Datei ließ sich wandeln."
 	case "schleife":
 		return "Schleife ist gespeichert."
+	case "spielplan":
+		return "Spielplan ist gespeichert."
 	default:
 		return ""
 	}

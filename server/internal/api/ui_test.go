@@ -366,7 +366,7 @@ func TestBrowserUploadsImageIntoLoop(t *testing.T) {
 		t.Fatalf("duration: %s", page)
 	}
 	_, rejected := b.submitFile(base+"/medien", page, "bild.gif", []byte("GIF89a not an image"), http.StatusBadRequest)
-	if !strings.Contains(rejected, "Nur JPEG oder PNG") {
+	if !strings.Contains(rejected, "Nur JPEG, PNG oder MP4") {
 		t.Fatalf("gif: %s", rejected)
 	}
 
@@ -500,10 +500,14 @@ func TestBrowserPlansWeekdaysWindowsAndPeriods(t *testing.T) {
 	_, library = b.submitFile(base+"/medien", library, "mittag.png", pngBytes(t, 40, 30), http.StatusOK)
 	id := mediaID(t, library)
 	page := b.get(base+"/schleife", http.StatusOK)
-	if !strings.Contains(page, "Montag") || !strings.Contains(page, "Wie Vortag") || !strings.Contains(page, "Die Schleife ist leer") || !strings.Contains(page, `class="picker"`) || !strings.Contains(page, "mittag.png") {
-		t.Fatalf("plan page: %s", page)
+	planPage := b.get(base+"/spielplan", http.StatusOK)
+	if !strings.Contains(page, "Die Schleife ist leer") || !strings.Contains(page, `class="picker"`) || !strings.Contains(page, "mittag.png") || strings.Contains(page, "<h2>Wochentage</h2>") {
+		t.Fatalf("loop page: %s", page)
 	}
-	planID := hiddenAfter(t, page, "<h2>Wochentage</h2>", "plan_id")
+	if !strings.Contains(planPage, "Montag") || !strings.Contains(planPage, "Wie Vortag") || strings.Contains(planPage, "Schleife anlegen") {
+		t.Fatalf("plan page: %s", planPage)
+	}
+	planID := hiddenAfter(t, planPage, "<h2>Wochentage</h2>", "plan_id")
 	standardID := hiddenValue(t, page, "playlist_id")
 
 	_, page = b.submit(base+"/schleife", page, map[string]string{

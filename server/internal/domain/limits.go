@@ -24,6 +24,9 @@ const (
 	MaxImageBytes = 25 << 20
 	MaxImageEdge  = 8192
 
+	// MaxVideoBytes begrenzt ein Video, bevor ffmpeg es wandelt.
+	MaxVideoBytes = 64 << 20
+
 	// MaxLoopItems begrenzt eine Schleife.
 	MaxLoopItems = 500
 
@@ -45,3 +48,21 @@ const (
 	// SessionLifetime ist die Lebensdauer einer Kundenanmeldung.
 	SessionLifetime = 30 * 24 * time.Hour
 )
+
+// SpotSeconds rundet die Videolänge auf volle Sekunden auf, innerhalb der Spotlänge.
+func SpotSeconds(ms int) int {
+	if ms < 1 {
+		return 1
+	}
+	if ms > MaxSpotSeconds*1000 {
+		ms = MaxSpotSeconds * 1000
+	}
+	seconds := (ms + 999) / 1000
+	if seconds < 1 {
+		return 1
+	}
+	if seconds > MaxSpotSeconds {
+		return MaxSpotSeconds
+	}
+	return seconds
+}

@@ -36,7 +36,7 @@ mod wifi;
 
 use software::Software;
 
-const MAX_MEDIA_BYTES: u64 = 26 * 1024 * 1024;
+const MAX_MEDIA_BYTES: u64 = 40 * 1024 * 1024;
 
 pub struct Config {
     pub server: String,
@@ -307,11 +307,7 @@ impl Agent {
             match self.ensure_media(&item.url) {
                 Ok(path) => {
                     stored += 1;
-                    slides.push(Slide {
-                        path,
-                        duration_seconds: clamp_seconds(item.duration_seconds),
-                        fit: Fit::parse(&item.fit),
-                    });
+                    slides.push(slide_from(item, path));
                 }
                 Err(err) => eprintln!("medium {}: {err}", item.url),
             }
@@ -441,7 +437,7 @@ impl Agent {
 
     fn ensure_media(&self, url: &str) -> Result<String, String> {
         let stem = media_stem(url).ok_or("Adresse des Mediums ungültig")?;
-        for ext in ["jpg", "png"] {
+        for ext in ["jpg", "png", "mp4"] {
             let rel = format!("media/{stem}.{ext}");
             let full = self.cfg.data.join(&rel);
             if full.is_file() && fs::metadata(&full).map(|m| m.len()).unwrap_or(0) > 0 {
@@ -609,6 +605,9 @@ fn sniff(content_type: &str, bytes: &[u8]) -> Result<&'static str, String> {
     if bytes.len() >= 3 && bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff {
         return Ok("jpg");
     }
+    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        return Ok("mp4");
+    }
     let kind = content_type.to_ascii_lowercase();
     if kind.contains("png") {
         return Ok("png");
@@ -616,7 +615,10 @@ fn sniff(content_type: &str, bytes: &[u8]) -> Result<&'static str, String> {
     if kind.contains("jpeg") || kind.contains("jpg") {
         return Ok("jpg");
     }
-    Err("weder JPEG noch PNG".into())
+    if kind.contains("mp4") {
+        return Ok("mp4");
+    }
+    Err("weder Bild noch Video".into())
 }
 
 fn media_names(playback: &Playback) -> Vec<String> {
@@ -719,15 +721,20 @@ fn day_from(day: &SyncDay, paths: &HashMap<String, String>) -> PlanDay {
     }
 }
 
+fn slide_from(item: &SyncItem, path: String) -> Slide {
+    Slide {
+        path,
+        duration_seconds: clamp_seconds(item.duration_seconds),
+        duration_ms: item.duration_ms.min(30_000),
+        fit: Fit::parse(&item.fit),
+    }
+}
+
 fn slides_of(items: &[SyncItem], paths: &HashMap<String, String>) -> Vec<Slide> {
     items
         .iter()
         .filter_map(|item| {
-            paths.get(&item.url).map(|path| Slide {
-                path: path.clone(),
-                duration_seconds: clamp_seconds(item.duration_seconds),
-                fit: Fit::parse(&item.fit),
-            })
+            paths.get(&item.url).map(|path| slide_from(item, path.clone()))
         })
         .collect()
 }

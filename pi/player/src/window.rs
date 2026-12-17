@@ -2,6 +2,7 @@
 //! solange `/dev/fb0` sich öffnen lässt.
 
 use std::path::Path;
+use std::thread;
 use std::time::Instant;
 
 use minifb::{Key, Window, WindowOptions};
@@ -27,7 +28,6 @@ pub fn run(data: &Path, fullscreen: bool) -> Result<(), String> {
         },
     )
     .map_err(|err| err.to_string())?;
-    window.set_target_fps(10);
     if fullscreen {
         eprintln!("ausgabe vollbild");
     } else {
@@ -48,6 +48,7 @@ pub fn run(data: &Path, fullscreen: bool) -> Result<(), String> {
         if window.update_with_buffer(&packed, width, height).is_err() {
             break;
         }
+        thread::sleep(show.pace());
     }
     Ok(())
 }

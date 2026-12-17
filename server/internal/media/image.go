@@ -40,22 +40,32 @@ type Result struct {
 	SourceHeight int
 	Landscape    []byte
 	Portrait     []byte
+	// DurationMs ist 0 bei einem Bild. Bei einem Video ist es die Spieldauer.
+	DurationMs int
 }
 
 // ContentType ist der Typ beider Fassungen.
 func (r Result) ContentType() string {
-	if r.Format == "png" {
+	switch r.Format {
+	case "png":
 		return "image/png"
+	case "mp4":
+		return "video/mp4"
+	default:
+		return "image/jpeg"
 	}
-	return "image/jpeg"
 }
 
 // Ext ist die Dateiendung ohne Punkt.
 func (r Result) Ext() string {
-	if r.Format == "png" {
+	switch r.Format {
+	case "png":
 		return "png"
+	case "mp4":
+		return "mp4"
+	default:
+		return "jpg"
 	}
-	return "jpg"
 }
 
 // Convert prüft und wandelt die hochgeladenen Bytes auf die Standardfassung.

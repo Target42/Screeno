@@ -46,6 +46,9 @@ pub struct Slide {
     pub path: String,
     #[serde(default)]
     pub duration_seconds: u32,
+    /// Gesetzte Millisekunden sind die Länge eines Videos und ersetzen die Sekunden.
+    #[serde(default)]
+    pub duration_ms: u32,
     #[serde(default)]
     pub fit: Fit,
 }
@@ -434,6 +437,7 @@ mod tests {
         Slide {
             path: path.into(),
             duration_seconds: 10,
+            duration_ms: 0,
             fit: Fit::Exact,
         }
     }

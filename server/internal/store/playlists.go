@@ -224,6 +224,9 @@ func replacePlaylist(ctx context.Context, q rowQuery, accountID, groupID, playli
 	if err := validateMediaOwners(ctx, q, accountID, items); err != nil {
 		return err
 	}
+	if err := pinVideoDuration(ctx, q, items); err != nil {
+		return err
+	}
 	if _, err := q.ExecContext(ctx, `DELETE FROM loop_items WHERE playlist_id = ?`, playlistID); err != nil {
 		return err
 	}
@@ -240,7 +243,7 @@ func replacePlaylist(ctx context.Context, q rowQuery, accountID, groupID, playli
 
 func loadPlaylist(ctx context.Context, q rowQuery, playlistID string) ([]LoopRow, error) {
 	rows, err := q.QueryContext(ctx, `
-		SELECT li.position, li.media_id, li.duration_seconds, m.portrait_path
+		SELECT li.position, li.media_id, li.duration_seconds, m.portrait_path, m.duration_ms
 		FROM loop_items li
 		JOIN media m ON m.id = li.media_id
 		WHERE li.playlist_id = ?
@@ -276,7 +279,7 @@ func loadPlaylistLoops(ctx context.Context, q rowQuery, groupID string, out *Sch
 		return err
 	}
 	itemRows, err := q.QueryContext(ctx, `
-		SELECT li.playlist_id, li.position, li.media_id, li.duration_seconds, m.portrait_path
+		SELECT li.playlist_id, li.position, li.media_id, li.duration_seconds, m.portrait_path, m.duration_ms
 		FROM loop_items li
 		JOIN media m ON m.id = li.media_id
 		WHERE li.group_id = ? AND li.playlist_id IS NOT NULL
@@ -289,7 +292,7 @@ func loadPlaylistLoops(ctx context.Context, q rowQuery, groupID string, out *Sch
 		var playlistID string
 		var row LoopRow
 		var portrait sql.NullString
-		if err := itemRows.Scan(&playlistID, &row.Position, &row.MediaID, &row.DurationSeconds, &portrait); err != nil {
+		if err := itemRows.Scan(&playlistID, &row.Position, &row.MediaID, &row.DurationSeconds, &portrait, &row.DurationMs); err != nil {
 			return err
 		}
 		row.HasPortrait = portrait.Valid && portrait.String != ""

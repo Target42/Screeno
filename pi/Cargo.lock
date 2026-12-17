@@ -937,6 +937,7 @@ dependencies = [
  "libc",
  "minifb",
  "screeno-device",
+ "serde_json",
 ]
 
 [[package]]

@@ -16,6 +16,7 @@ type itemJSON struct {
 	Position        int     `json:"position"`
 	MediaID         string  `json:"media_id"`
 	DurationSeconds int     `json:"duration_seconds"`
+	DurationMs      int     `json:"duration_ms,omitempty"`
 	LandscapeURL    string  `json:"landscape_url"`
 	PortraitURL     *string `json:"portrait_url"`
 	URL             string  `json:"url,omitempty"`
@@ -208,6 +209,7 @@ func rowsToItems(rows []store.LoopRow) []itemJSON {
 			Position:        row.Position,
 			MediaID:         row.MediaID,
 			DurationSeconds: row.DurationSeconds,
+			DurationMs:      row.DurationMs,
 			LandscapeURL:    "/v1/media/" + row.MediaID + "/landscape",
 		}
 		if row.HasPortrait {

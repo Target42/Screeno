@@ -114,7 +114,7 @@ type Device struct {
 	SoftwareBuilt   string
 }
 
-// Media ist ein gespeichertes Bild. PortraitPath ist leer, wenn es keine Hochkantfassung gibt.
+// Media ist ein gespeichertes Bild oder Video. PortraitPath ist leer, wenn es keine Hochkantfassung gibt.
 type Media struct {
 	ID            string
 	AccountID     string
@@ -124,6 +124,7 @@ type Media struct {
 	PortraitPath  string
 	SourceWidth   int
 	SourceHeight  int
+	DurationMs    int
 	CreatedAt     time.Time
 }
 
@@ -139,6 +140,7 @@ type LoopRow struct {
 	MediaID         string
 	DurationSeconds int
 	HasPortrait     bool
+	DurationMs      int
 }
 
 // Store ist die geöffnete Datenbank. Eine Verbindung, damit SQLite sich nicht selbst blockiert.
@@ -248,7 +250,27 @@ func migrate(db *sql.DB) error {
 			return err
 		}
 	}
+	if version < 12 {
+		if err := migrateV12(db); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func migrateV12(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`ALTER TABLE media ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return fmt.Errorf("migrate v12: %w", err)
+	}
+	if _, err := tx.Exec(`INSERT INTO schema_migrations (version) VALUES (12)`); err != nil {
+		return fmt.Errorf("migrate v12: %w", err)
+	}
+	return tx.Commit()
 }
 
 func schemaVersion(db *sql.DB) (int, error) {
@@ -1645,10 +1667,10 @@ func (s *Store) InsertMedia(ctx context.Context, m Media) error {
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO media (
 			id, account_id, original_name, format, landscape_path, portrait_path,
-			source_width, source_height, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			source_width, source_height, duration_ms, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.ID, m.AccountID, m.OriginalName, m.Format, m.LandscapePath, portrait,
-		m.SourceWidth, m.SourceHeight, millis(m.CreatedAt))
+		m.SourceWidth, m.SourceHeight, m.DurationMs, millis(m.CreatedAt))
 	return err
 }
 
@@ -1656,7 +1678,7 @@ func (s *Store) InsertMedia(ctx context.Context, m Media) error {
 func (s *Store) Media(ctx context.Context, id string) (Media, error) {
 	row := s.db.QueryRowContext(ctx, `
 		SELECT id, account_id, original_name, format, landscape_path, portrait_path,
-		       source_width, source_height, created_at
+		       source_width, source_height, duration_ms, created_at
 		FROM media WHERE id = ?`, id)
 	return scanMedia(row)
 }
@@ -1665,7 +1687,7 @@ func (s *Store) Media(ctx context.Context, id string) (Media, error) {
 func (s *Store) MediaByAccount(ctx context.Context, accountID string) ([]Media, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, account_id, original_name, format, landscape_path, portrait_path,
-		       source_width, source_height, created_at
+		       source_width, source_height, duration_ms, created_at
 		FROM media
 		WHERE account_id = ?
 		ORDER BY created_at DESC, id`, accountID)
@@ -1715,7 +1737,7 @@ func (s *Store) Loop(ctx context.Context, groupID string) ([]LoopRow, error) {
 		return loadPlaylist(ctx, s.db, playlistID.String)
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT li.position, li.media_id, li.duration_seconds, m.portrait_path
+		SELECT li.position, li.media_id, li.duration_seconds, m.portrait_path, m.duration_ms
 		FROM loop_items li
 		JOIN media m ON m.id = li.media_id
 		WHERE li.group_id = ? AND li.plan_id IS NULL AND li.weekday IS NULL AND li.window_id IS NULL AND li.playlist_id IS NULL
@@ -1732,7 +1754,7 @@ func scanLoopRows(rows *sql.Rows) ([]LoopRow, error) {
 	for rows.Next() {
 		var row LoopRow
 		var portrait sql.NullString
-		if err := rows.Scan(&row.Position, &row.MediaID, &row.DurationSeconds, &portrait); err != nil {
+		if err := rows.Scan(&row.Position, &row.MediaID, &row.DurationSeconds, &portrait, &row.DurationMs); err != nil {
 			return nil, err
 		}
 		row.HasPortrait = portrait.Valid && portrait.String != ""
@@ -1841,7 +1863,7 @@ func scanMedia(sc scanner) (Media, error) {
 	var portrait sql.NullString
 	var created int64
 	err := sc.Scan(&m.ID, &m.AccountID, &m.OriginalName, &m.Format, &m.LandscapePath, &portrait,
-		&m.SourceWidth, &m.SourceHeight, &created)
+		&m.SourceWidth, &m.SourceHeight, &m.DurationMs, &created)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Media{}, ErrNotFound
 	}

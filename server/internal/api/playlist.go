@@ -21,6 +21,8 @@ type mediaCard struct {
 	Width    int
 	Height   int
 	Portrait bool
+	Video    bool
+	Length   string
 }
 
 type loopCard struct {
@@ -30,11 +32,14 @@ type loopCard struct {
 	Seconds int
 	First   bool
 	Last    bool
+	Video   bool
+	Length  string
 }
 
 type customerPlayback struct {
 	UploadAction string
 	LoopAction   string
+	PlanAction   string
 	GroupName    string
 	Media        []mediaCard
 	Loop         []loopCard
@@ -169,8 +174,8 @@ func (s *Server) loopCustomer(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) receiveImage(w http.ResponseWriter, r *http.Request, owner store.Account, dest string) {
 	const maxFiles = 12
-	r.Body = http.MaxBytesReader(w, r.Body, int64(maxFiles)*domain.MaxImageBytes+1<<20)
-	if err := r.ParseMultipartForm(domain.MaxImageBytes); err != nil {
+	r.Body = http.MaxBytesReader(w, r.Body, int64(maxFiles)*domain.MaxVideoBytes+1<<20)
+	if err := r.ParseMultipartForm(8 << 20); err != nil {
 		s.showDevices(w, r, owner, "", "Datei fehlt oder ist zu groß", "", http.StatusBadRequest, nil)
 		return
 	}
@@ -191,6 +196,7 @@ func (s *Server) receiveImage(w http.ResponseWriter, r *http.Request, owner stor
 		return
 	}
 	saved := 0
+	videos := 0
 	failMsg := ""
 	for _, header := range headers {
 		file, err := header.Open()
@@ -198,13 +204,14 @@ func (s *Server) receiveImage(w http.ResponseWriter, r *http.Request, owner stor
 			s.fail(w, r, err)
 			return
 		}
-		data, err := io.ReadAll(io.LimitReader(file, domain.MaxImageBytes+1))
+		data, err := io.ReadAll(io.LimitReader(file, domain.MaxVideoBytes+1))
 		file.Close()
 		if err != nil {
 			s.fail(w, r, err)
 			return
 		}
-		if _, err := s.saveUpload(r.Context(), owner.ID, header.Filename, data); err != nil {
+		rec, err := s.saveUpload(r.Context(), owner.ID, header.Filename, data)
+		if err != nil {
 			if !isMediaErr(err) {
 				s.fail(w, r, err)
 				return
@@ -215,6 +222,9 @@ func (s *Server) receiveImage(w http.ResponseWriter, r *http.Request, owner stor
 			continue
 		}
 		saved++
+		if rec.Format == "mp4" {
+			videos++
+		}
 	}
 	if saved == 0 {
 		if failMsg == "" {
@@ -226,6 +236,10 @@ func (s *Server) receiveImage(w http.ResponseWriter, r *http.Request, owner stor
 	key := "bild"
 	if failMsg != "" {
 		key = "teil"
+	} else if videos == saved && saved > 1 {
+		key = "videos"
+	} else if videos == saved {
+		key = "video"
 	} else if saved > 1 {
 		key = "bilder"
 	}
@@ -240,7 +254,7 @@ func (s *Server) editLoop(w http.ResponseWriter, r *http.Request, owner store.Ac
 	}
 	switch r.FormValue("op") {
 	case "mode", "window", "window-delete", "period", "period-save", "period-delete":
-		s.editPlan(w, r, owner, group.ID, dest)
+		s.editPlan(w, r, owner, group.ID, spielplanDest(dest))
 		return
 	case "playlist", "playlist-rename", "playlist-delete":
 		s.editPlaylist(w, r, owner, group.ID, dest)
@@ -300,6 +314,7 @@ func (s *Server) customerPlayback(r *http.Request, owner store.Account) (custome
 	out := customerPlayback{
 		UploadAction: prefix + "/medien",
 		LoopAction:   prefix + "/schleife",
+		PlanAction:   prefix + "/spielplan",
 		GroupName:    group.Name,
 		Media:        make([]mediaCard, 0, len(list)),
 		Loop:         make([]loopCard, 0, len(rows)),
@@ -312,6 +327,8 @@ func (s *Server) customerPlayback(r *http.Request, owner store.Account) (custome
 			Width:    m.SourceWidth,
 			Height:   m.SourceHeight,
 			Portrait: m.PortraitPath != "",
+			Video:    m.Format == "mp4",
+			Length:   lengthText(m.DurationMs),
 		})
 	}
 	last := len(rows) - 1
@@ -327,9 +344,11 @@ func (s *Server) customerPlayback(r *http.Request, owner store.Account) (custome
 			Seconds: row.DurationSeconds,
 			First:   i == 0,
 			Last:    i == last,
+			Video:   row.DurationMs > 0,
+			Length:  lengthText(row.DurationMs),
 		})
 	}
-	out.Schedule = scheduleCards(sch, names, out.Media, out.LoopAction)
+	out.Schedule = scheduleCards(sch, names, out.Media, out.PlanAction)
 	openID := ""
 	if id := r.URL.Query().Get("offen"); validID(id) {
 		openID = id
@@ -570,6 +589,10 @@ func (s *Server) editOwnedLoop(w http.ResponseWriter, r *http.Request, owner sto
 		dest = withOpen(dest, strings.TrimSpace(r.FormValue("playlist_id")))
 	}
 	http.Redirect(w, r, dest, http.StatusSeeOther)
+}
+
+func spielplanDest(dest string) string {
+	return strings.Replace(dest, "/schleife?hinweis=schleife", "/spielplan?hinweis=spielplan", 1)
 }
 
 func withOpen(dest, id string) string {
@@ -937,12 +960,32 @@ func loopCards(rows []store.LoopRow, names map[string]string) []loopCard {
 			Index:   i,
 			Name:    name,
 			Preview: "/medien/" + row.MediaID,
+			Video:   row.DurationMs > 0,
+			Length:  lengthText(row.DurationMs),
 			Seconds: row.DurationSeconds,
 			First:   i == 0,
 			Last:    i == last,
 		})
 	}
 	return out
+}
+
+func lengthText(ms int) string {
+	if ms <= 0 {
+		return ""
+	}
+	if ms%1000 == 0 {
+		n := ms / 1000
+		if n == 1 {
+			return "1 Sekunde"
+		}
+		return strconv.Itoa(n) + " Sekunden"
+	}
+	tenths := (ms + 50) / 100
+	if tenths < 1 {
+		tenths = 1
+	}
+	return strconv.Itoa(tenths/10) + "," + strconv.Itoa(tenths%10) + " Sekunden"
 }
 
 func (view *scheduleView) stamp(csrf string) {

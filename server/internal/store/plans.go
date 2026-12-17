@@ -380,7 +380,7 @@ func (s *Store) LoopForWindow(ctx context.Context, windowID string) ([]LoopRow, 
 		return loadPlaylist(ctx, s.db, playlistID.String)
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT li.position, li.media_id, li.duration_seconds, m.portrait_path
+		SELECT li.position, li.media_id, li.duration_seconds, m.portrait_path, m.duration_ms
 		FROM loop_items li
 		JOIN media m ON m.id = li.media_id
 		WHERE li.window_id = ?
@@ -521,6 +521,9 @@ func replaceOwned(ctx context.Context, q rowQuery, accountID string, owner loopO
 	if err := validateMediaOwners(ctx, q, accountID, items); err != nil {
 		return err
 	}
+	if err := pinVideoDuration(ctx, q, items); err != nil {
+		return err
+	}
 	var err error
 	switch {
 	case owner.windowID != "":
@@ -658,7 +661,7 @@ func loadWindows(ctx context.Context, q rowQuery, planOrGroup string, weekday in
 
 func loadStandard(ctx context.Context, q rowQuery, groupID string) ([]LoopRow, error) {
 	rows, err := q.QueryContext(ctx, `
-		SELECT li.position, li.media_id, li.duration_seconds, m.portrait_path
+		SELECT li.position, li.media_id, li.duration_seconds, m.portrait_path, m.duration_ms
 		FROM loop_items li
 		JOIN media m ON m.id = li.media_id
 		WHERE li.group_id = ? AND li.plan_id IS NULL AND li.weekday IS NULL AND li.window_id IS NULL
@@ -672,7 +675,7 @@ func loadStandard(ctx context.Context, q rowQuery, groupID string) ([]LoopRow, e
 
 func loadOwnedLoops(ctx context.Context, q rowQuery, groupID string, out *Schedule) error {
 	rows, err := q.QueryContext(ctx, `
-		SELECT li.plan_id, li.weekday, li.window_id, li.position, li.media_id, li.duration_seconds, m.portrait_path
+		SELECT li.plan_id, li.weekday, li.window_id, li.position, li.media_id, li.duration_seconds, m.portrait_path, m.duration_ms
 		FROM loop_items li
 		JOIN media m ON m.id = li.media_id
 		WHERE li.group_id = ? AND (li.plan_id IS NOT NULL OR li.window_id IS NOT NULL)
@@ -686,7 +689,7 @@ func loadOwnedLoops(ctx context.Context, q rowQuery, groupID string, out *Schedu
 		var weekday sql.NullInt64
 		var row LoopRow
 		var portrait sql.NullString
-		if err := rows.Scan(&planID, &weekday, &windowID, &row.Position, &row.MediaID, &row.DurationSeconds, &portrait); err != nil {
+		if err := rows.Scan(&planID, &weekday, &windowID, &row.Position, &row.MediaID, &row.DurationSeconds, &portrait, &row.DurationMs); err != nil {
 			return err
 		}
 		row.HasPortrait = portrait.Valid && portrait.String != ""
@@ -751,6 +754,20 @@ func ownGroup(ctx context.Context, q rowQuery, accountID, groupID string) error 
 	}
 	if owner != accountID {
 		return ErrNotFound
+	}
+	return nil
+}
+
+func pinVideoDuration(ctx context.Context, q rowQuery, items []LoopDraft) error {
+	for i := range items {
+		var ms int
+		err := q.QueryRowContext(ctx, `SELECT duration_ms FROM media WHERE id = ?`, items[i].MediaID).Scan(&ms)
+		if err != nil {
+			return err
+		}
+		if ms > 0 {
+			items[i].DurationSeconds = domain.SpotSeconds(ms)
+		}
 	}
 	return nil
 }

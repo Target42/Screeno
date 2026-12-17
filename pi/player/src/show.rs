@@ -11,6 +11,8 @@ use screeno_device::{
     PLAYBACK_FILE,
 };
 
+use crate::film::Film;
+
 pub struct Show {
     playback: Playback,
     signature: String,
@@ -25,6 +27,14 @@ pub struct Show {
     generation: u64,
     broken: HashSet<String>,
     logged: HashSet<String>,
+    playing: Option<Playing>,
+}
+
+struct Playing {
+    film: Film,
+    rotation: i32,
+    fit: Fit,
+    rel: String,
 }
 
 #[derive(Clone)]
@@ -46,6 +56,14 @@ enum Paint {
         path: PathBuf,
         modified: Option<SystemTime>,
     },
+    Video {
+        rotation: i32,
+        fit: Fit,
+        rel: String,
+        path: PathBuf,
+        modified: Option<SystemTime>,
+        offset: Duration,
+    },
 }
 
 impl Paint {
@@ -60,6 +78,13 @@ impl Paint {
                 modified,
                 ..
             } => format!("image:{rotation}:{fit:?}:{rel}:{modified:?}"),
+            Paint::Video {
+                rotation,
+                fit,
+                rel,
+                modified,
+                ..
+            } => format!("video:{rotation}:{fit:?}:{rel}:{modified:?}"),
         }
     }
 }
@@ -82,6 +107,7 @@ impl Show {
             generation: 0,
             broken: HashSet::new(),
             logged: HashSet::new(),
+            playing: None,
         }
     }
 
@@ -93,11 +119,12 @@ impl Show {
         self.reload(data);
         for _ in 0..32 {
             let paint = self.describe(data, now, wall);
-            let key = paint.key();
+            let key = self.paint_key(&paint, now);
             if key == self.key {
+                self.pump();
                 return;
             }
-            match draw(self.width, self.height, &paint) {
+            match self.render(&paint) {
                 Ok(frame) => {
                     self.frame = frame;
                     self.key = key;
@@ -105,11 +132,21 @@ impl Show {
                     return;
                 }
                 Err(rel) => {
-                    self.log(&rel, &format!("bild {rel} lässt sich nicht lesen"));
+                    let kind = if is_video(&rel) { "video" } else { "bild" };
+                    self.log(&rel, &format!("{kind} {rel} lässt sich nicht lesen"));
                     self.broken.insert(rel);
+                    self.playing = None;
                     self.key.clear();
                 }
             }
+        }
+    }
+
+    pub fn pace(&self) -> Duration {
+        if self.playing.is_some() {
+            Duration::from_millis(20)
+        } else {
+            Duration::from_millis(100)
         }
     }
 
@@ -176,7 +213,7 @@ impl Show {
         }
         if let Some(hold) = self.hold.clone() {
             if now < hold.until {
-                return self.paint_slide(data, rotation, &hold.slide);
+                return self.paint_slide(data, rotation, &hold.slide, now);
             }
             self.hold = None;
             self.signature.clear();
@@ -188,7 +225,7 @@ impl Show {
                     slide: slide.clone(),
                     until,
                 });
-                return self.paint_slide(data, rotation, &slide);
+                return self.paint_slide(data, rotation, &slide, now);
             }
             self.signature.clear();
         }
@@ -199,16 +236,12 @@ impl Show {
         if self.current.is_empty() {
             return None;
         }
-        let durations: Vec<u128> = self
-            .current
-            .iter()
-            .map(|item| u128::from(seconds(item.duration_seconds)) * 1000)
-            .collect();
-        let total: u128 = durations.iter().sum();
+        let durations: Vec<u64> = self.current.iter().map(hold_ms).collect();
+        let total: u64 = durations.iter().sum();
         if total == 0 {
             return None;
         }
-        let elapsed = now.saturating_duration_since(self.origin).as_millis();
+        let elapsed = now.saturating_duration_since(self.origin).as_millis() as u64;
         let mut rest = elapsed % total;
         for (index, duration) in durations.iter().enumerate() {
             if rest < *duration {
@@ -218,7 +251,7 @@ impl Show {
                 let left = duration - rest;
                 return Some((
                     self.current[index].clone(),
-                    now + Duration::from_millis(left as u64),
+                    now + Duration::from_millis(left),
                 ));
             }
             rest -= duration;
@@ -226,7 +259,7 @@ impl Show {
         None
     }
 
-    fn paint_slide(&mut self, data: &Path, rotation: i32, item: &Slide) -> Paint {
+    fn paint_slide(&mut self, data: &Path, rotation: i32, item: &Slide, now: Instant) -> Paint {
         if self.broken.contains(&item.path) {
             return wordmark(rotation);
         }
@@ -239,13 +272,7 @@ impl Show {
             return wordmark(rotation);
         }
         let modified = fs::metadata(&path).and_then(|m| m.modified()).ok();
-        Paint::Image {
-            rotation,
-            fit: item.fit,
-            rel: item.path.clone(),
-            path,
-            modified,
-        }
+        self.media_paint(rotation, item, path, modified, now)
     }
 
     fn describe_loop(
@@ -265,10 +292,7 @@ impl Show {
         if items.is_empty() {
             return wordmark(rotation);
         }
-        let durations: Vec<u32> = items
-            .iter()
-            .map(|item| seconds(item.duration_seconds))
-            .collect();
+        let durations: Vec<u64> = items.iter().map(hold_ms).collect();
         let elapsed = now.saturating_duration_since(self.origin);
         let start = index_for(&durations, elapsed);
         for step in 0..items.len() {
@@ -291,15 +315,145 @@ impl Show {
                 continue;
             }
             let modified = fs::metadata(&path).and_then(|m| m.modified()).ok();
-            return Paint::Image {
+            return self.media_paint(rotation, item, path, modified, now);
+        }
+        wordmark(rotation)
+    }
+
+    fn media_paint(
+        &self,
+        rotation: i32,
+        item: &Slide,
+        path: PathBuf,
+        modified: Option<SystemTime>,
+        now: Instant,
+    ) -> Paint {
+        if is_video(&item.path) {
+            return Paint::Video {
                 rotation,
                 fit: item.fit,
                 rel: item.path.clone(),
                 path,
                 modified,
+                offset: self.slide_offset(now),
             };
         }
-        wordmark(rotation)
+        Paint::Image {
+            rotation,
+            fit: item.fit,
+            rel: item.path.clone(),
+            path,
+            modified,
+        }
+    }
+
+    fn paint_key(&self, paint: &Paint, now: Instant) -> String {
+        match paint {
+            Paint::Video {
+                rotation,
+                fit,
+                rel,
+                modified,
+                ..
+            } => format!(
+                "video:{rotation}:{fit:?}:{rel}:{modified:?}:{}",
+                self.slide_start_ms(now)
+            ),
+            other => other.key(),
+        }
+    }
+
+    fn pump(&mut self) {
+        let Some(playing) = self.playing.as_mut() else {
+            return;
+        };
+        if playing.film.failed() {
+            let rel = playing.rel.clone();
+            self.log(&rel, &format!("video {rel} bricht ab"));
+            self.broken.insert(rel);
+            self.playing = None;
+            self.key.clear();
+            return;
+        }
+        let Some(image) = playing.film.take_new() else {
+            return;
+        };
+        let rotation = playing.rotation;
+        let fit = playing.fit;
+        self.frame = place(self.width, self.height, rotation, fit, image);
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    fn render(&mut self, paint: &Paint) -> Result<Rgba, String> {
+        match paint {
+            Paint::Wait => {
+                self.playing = None;
+                Ok(Rgba::black(self.width, self.height))
+            }
+            Paint::Text { rotation, text } => {
+                self.playing = None;
+                Ok(compose_text(self.width, self.height, *rotation, text))
+            }
+            Paint::Image {
+                rotation,
+                fit,
+                rel,
+                path,
+                ..
+            } => {
+                self.playing = None;
+                let bytes = fs::read(path).map_err(|_| rel.clone())?;
+                let image = decode_image(&bytes).map_err(|_| rel.clone())?;
+                Ok(compose_image(self.width, self.height, *rotation, *fit, &image))
+            }
+            Paint::Video {
+                rotation,
+                fit,
+                rel,
+                path,
+                offset,
+                ..
+            } => {
+                self.playing = None;
+                let film = Film::open(path, offset.as_millis() as u64).map_err(|_| rel.clone())?;
+                let image = film.frame().unwrap_or_else(|| Rgba::black(2, 2));
+                let frame = place(self.width, self.height, *rotation, *fit, image);
+                self.playing = Some(Playing {
+                    film,
+                    rotation: *rotation,
+                    fit: *fit,
+                    rel: rel.clone(),
+                });
+                Ok(frame)
+            }
+        }
+    }
+
+    fn slide_offset(&self, now: Instant) -> Duration {
+        let (_, offset) = self.position(now);
+        offset
+    }
+
+    fn slide_start_ms(&self, now: Instant) -> u64 {
+        let elapsed = now.saturating_duration_since(self.origin).as_millis() as u64;
+        elapsed.saturating_sub(self.slide_offset(now).as_millis() as u64)
+    }
+
+    fn position(&self, now: Instant) -> (usize, Duration) {
+        let durations: Vec<u64> = self.current.iter().map(hold_ms).collect();
+        let total: u64 = durations.iter().sum();
+        if total == 0 || self.current.is_empty() {
+            return (0, Duration::ZERO);
+        }
+        let elapsed = now.saturating_duration_since(self.origin).as_millis() as u64;
+        let mut rest = elapsed % total;
+        for (index, duration) in durations.iter().enumerate() {
+            if rest < *duration {
+                return (index, Duration::from_millis(rest));
+            }
+            rest -= *duration;
+        }
+        (0, Duration::ZERO)
     }
 
     fn log(&mut self, key: &str, message: &str) {
@@ -309,28 +463,17 @@ impl Show {
     }
 }
 
+fn place(width: u32, height: u32, rotation: i32, fit: Fit, image: Rgba) -> Rgba {
+    if rotation == 0 && fit == Fit::Exact && image.width == width && image.height == height {
+        return image;
+    }
+    compose_image(width, height, rotation, fit, &image)
+}
+
 fn wordmark(rotation: i32) -> Paint {
     Paint::Text {
         rotation,
         text: "Screeno".into(),
-    }
-}
-
-fn draw(width: u32, height: u32, paint: &Paint) -> Result<Rgba, String> {
-    match paint {
-        Paint::Wait => Ok(Rgba::black(width, height)),
-        Paint::Text { rotation, text } => Ok(compose_text(width, height, *rotation, text)),
-        Paint::Image {
-            rotation,
-            fit,
-            rel,
-            path,
-            ..
-        } => {
-            let bytes = fs::read(path).map_err(|_| rel.clone())?;
-            let image = decode_image(&bytes).map_err(|_| rel.clone())?;
-            Ok(compose_image(width, height, *rotation, *fit, &image))
-        }
     }
 }
 
@@ -341,6 +484,8 @@ fn loop_signature(rotation: i32, items: &[Slide]) -> String {
         signature.push_str(&item.path);
         signature.push(':');
         signature.push_str(&item.duration_seconds.to_string());
+        signature.push(':');
+        signature.push_str(&item.duration_ms.to_string());
         signature.push(':');
         signature.push(match item.fit {
             Fit::Exact => 'e',
@@ -358,21 +503,33 @@ fn seconds(duration: u32) -> u32 {
     }
 }
 
-pub(crate) fn index_for(durations: &[u32], elapsed: Duration) -> usize {
-    if durations.is_empty() {
+fn hold_ms(item: &Slide) -> u64 {
+    if item.duration_ms > 0 {
+        return u64::from(item.duration_ms.min(30_000)).max(1);
+    }
+    u64::from(seconds(item.duration_seconds)) * 1000
+}
+
+fn is_video(rel: &str) -> bool {
+    rel.rsplit('.')
+        .next()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4"))
+}
+
+pub(crate) fn index_for(durations_ms: &[u64], elapsed: Duration) -> usize {
+    if durations_ms.is_empty() {
         return 0;
     }
-    let total: u64 = durations.iter().map(|d| u64::from(seconds(*d))).sum();
+    let total: u64 = durations_ms.iter().sum();
     if total == 0 {
         return 0;
     }
-    let mut rest = elapsed.as_secs() % total;
-    for (index, duration) in durations.iter().enumerate() {
-        let duration = u64::from(seconds(*duration));
-        if rest < duration {
+    let mut rest = elapsed.as_millis() as u64 % total;
+    for (index, duration) in durations_ms.iter().enumerate() {
+        if rest < *duration {
             return index;
         }
-        rest -= duration;
+        rest -= *duration;
     }
     0
 }
@@ -408,7 +565,7 @@ mod tests {
 
     #[test]
     fn index_follows_the_durations_and_wraps() {
-        let durations = [10, 5];
+        let durations = [10_000, 5_000];
         assert_eq!(index_for(&durations, Duration::from_secs(0)), 0);
         assert_eq!(index_for(&durations, Duration::from_secs(9)), 0);
         assert_eq!(index_for(&durations, Duration::from_secs(10)), 1);
@@ -528,6 +685,7 @@ mod tests {
         Slide {
             path: path.into(),
             duration_seconds: seconds,
+            duration_ms: 0,
             fit: Fit::Exact,
         }
     }

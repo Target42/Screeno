@@ -22,8 +22,8 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, domain.MaxImageBytes+1<<20)
-	if err := r.ParseMultipartForm(domain.MaxImageBytes); err != nil {
+	r.Body = http.MaxBytesReader(w, r.Body, domain.MaxVideoBytes+1<<20)
+	if err := r.ParseMultipartForm(8 << 20); err != nil {
 		writeErr(w, http.StatusBadRequest, "Datei fehlt oder ist zu groß")
 		return
 	}
@@ -33,7 +33,7 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, domain.MaxImageBytes+1))
+	data, err := io.ReadAll(io.LimitReader(file, domain.MaxVideoBytes+1))
 	if err != nil {
 		internal(w, err)
 		return
@@ -56,7 +56,12 @@ func (s *Server) saveUpload(ctx context.Context, accountID, filename string, dat
 	if err != nil {
 		return store.Media{}, err
 	}
-	res, err := media.ConvertTo(data, landW, landH, portW, portH)
+	var res media.Result
+	if media.IsMP4(data) {
+		res, err = media.ConvertVideo(ctx, data, landW, landH, portW, portH)
+	} else {
+		res, err = media.ConvertTo(data, landW, landH, portW, portH)
+	}
 	if err != nil {
 		return store.Media{}, err
 	}
@@ -92,6 +97,7 @@ func (s *Server) saveUpload(ctx context.Context, accountID, filename string, dat
 		PortraitPath:  portraitRel,
 		SourceWidth:   res.SourceWidth,
 		SourceHeight:  res.SourceHeight,
+		DurationMs:    res.DurationMs,
 		CreatedAt:     s.now().UTC(),
 	}
 	if err := s.store.InsertMedia(ctx, rec); err != nil {
@@ -276,16 +282,21 @@ func portraitURL(m store.Media) any {
 }
 
 func contentType(format string) string {
-	if format == "png" {
+	switch format {
+	case "png":
 		return "image/png"
+	case "mp4":
+		return "video/mp4"
+	default:
+		return "image/jpeg"
 	}
-	return "image/jpeg"
 }
 
 func mediaStatus(err error) int {
 	switch {
 	case errors.Is(err, media.ErrFormat), errors.Is(err, media.ErrConvert),
-		errors.Is(err, media.ErrEdge), errors.Is(err, media.ErrTooLarge):
+		errors.Is(err, media.ErrEdge), errors.Is(err, media.ErrTooLarge),
+		errors.Is(err, media.ErrTooLong), errors.Is(err, media.ErrTool):
 		return http.StatusBadRequest
 	default:
 		return http.StatusBadRequest
@@ -294,19 +305,24 @@ func mediaStatus(err error) int {
 
 func isMediaErr(err error) bool {
 	return errors.Is(err, media.ErrFormat) || errors.Is(err, media.ErrTooLarge) ||
-		errors.Is(err, media.ErrEdge) || errors.Is(err, media.ErrConvert)
+		errors.Is(err, media.ErrEdge) || errors.Is(err, media.ErrConvert) ||
+		errors.Is(err, media.ErrTooLong) || errors.Is(err, media.ErrTool)
 }
 
 func mediaMessage(err error) string {
 	switch {
 	case errors.Is(err, media.ErrFormat):
-		return "Nur JPEG oder PNG"
+		return "Nur JPEG, PNG oder MP4"
 	case errors.Is(err, media.ErrTooLarge):
-		return "Bild ist zu groß"
+		return "Datei ist zu groß"
+	case errors.Is(err, media.ErrTooLong):
+		return "Video ist länger als 30 Sekunden"
+	case errors.Is(err, media.ErrTool):
+		return "Video braucht ffmpeg auf dem Server"
 	case errors.Is(err, media.ErrEdge):
 		return "Bildkante ist länger als 8192 Pixel"
 	default:
-		return "Bild lässt sich nicht wandeln"
+		return "Datei lässt sich nicht wandeln"
 	}
 }
 

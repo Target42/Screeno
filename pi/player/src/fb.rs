@@ -49,7 +49,7 @@ mod linux {
                 fb.present(show.frame())?;
                 generation = show.generation();
             }
-            thread::sleep(Duration::from_millis(100));
+            thread::sleep(show.pace());
         }
     }
 

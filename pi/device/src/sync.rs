@@ -104,6 +104,8 @@ pub struct SyncItem {
     #[serde(default)]
     pub duration_seconds: u32,
     #[serde(default)]
+    pub duration_ms: u32,
+    #[serde(default)]
     pub url: String,
     #[serde(default)]
     pub fit: String,

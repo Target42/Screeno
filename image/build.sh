@@ -459,6 +459,7 @@ EOF
   chroot "$SYS" sh -c 'command -v iw >/dev/null' || pkgs+=(iw)
   chroot "$SYS" sh -c 'command -v wpa_supplicant >/dev/null' || pkgs+=(wpasupplicant)
   chroot "$SYS" sh -c 'command -v nmcli >/dev/null' || pkgs+=(network-manager)
+  chroot "$SYS" sh -c 'command -v ffmpeg >/dev/null' || pkgs+=(ffmpeg)
   if [ "${#pkgs[@]}" -gt 0 ]; then
     cp /etc/resolv.conf "$SYS/etc/resolv.conf.host"
     mount --bind /etc/resolv.conf "$SYS/etc/resolv.conf"
