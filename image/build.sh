@@ -461,14 +461,20 @@ EOF
   chroot "$SYS" sh -c 'command -v nmcli >/dev/null' || pkgs+=(network-manager)
   chroot "$SYS" sh -c 'command -v ffmpeg >/dev/null' || pkgs+=(ffmpeg)
   if [ "${#pkgs[@]}" -gt 0 ]; then
-    cp /etc/resolv.conf "$SYS/etc/resolv.conf.host"
+    # Der Symlink zeigt auf /run/NetworkManager, das es beim Bauen noch nicht gibt.
+    rm -f "$SYS/etc/resolv.conf"
+    cp /etc/resolv.conf "$SYS/etc/resolv.conf"
     mount --bind /etc/resolv.conf "$SYS/etc/resolv.conf"
-    chroot "$SYS" apt-get update
-    chroot "$SYS" apt-get install -y --no-install-recommends "${pkgs[@]}"
+    apt_status=0
+    chroot "$SYS" apt-get update || apt_status=$?
+    if [ "$apt_status" -eq 0 ]; then
+      chroot "$SYS" apt-get install -y --no-install-recommends "${pkgs[@]}" || apt_status=$?
+    fi
     umount "$SYS/etc/resolv.conf"
-    rm -f "$SYS/etc/resolv.conf.host"
+    rm -f "$SYS/etc/resolv.conf"
     ln -sfn /run/NetworkManager/resolv.conf "$SYS/etc/resolv.conf"
     rm -rf "$SYS/var/lib/apt/lists"/*
+    [ "$apt_status" -eq 0 ]
   fi
   chroot "$SYS" passwd -l root
   awk -F: '$3 >= 1000 && $3 < 65534 {print $1}' "$SYS/etc/passwd" | while read -r user; do
