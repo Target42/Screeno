@@ -2,6 +2,8 @@
 //! übernimmt der Player. `contain` zeigt die Fassung vollständig und zentriert,
 //! der Rest bleibt schwarz.
 
+use std::sync::OnceLock;
+
 use crate::font;
 
 pub const FRAME_W: u32 = 1920;
@@ -9,6 +11,7 @@ pub const FRAME_H: u32 = 1080;
 
 const WHITE: [u8; 4] = [255, 255, 255, 255];
 const BLACK: [u8; 4] = [0, 0, 0, 255];
+const PAPER: [u8; 4] = [243, 240, 232, 255];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -111,6 +114,22 @@ pub fn compose_image(fb_w: u32, fb_h: u32, rotation: i32, fit: Fit, image: &Rgba
     orient(viewer, rotation)
 }
 
+/// `compose_brand` setzt das Screeno-Logo auf den hellen Grund und dreht es in den HDMI-Puffer.
+pub fn compose_brand(fb_w: u32, fb_h: u32, rotation: i32) -> Rgba {
+    let rotation = normalize(rotation);
+    let (vw, vh) = viewer_size(fb_w, fb_h, rotation);
+    let mut viewer = Rgba::solid(vw, vh, PAPER);
+    blit_logo(&mut viewer, brand_logo());
+    orient(viewer, rotation)
+}
+
+fn brand_logo() -> &'static Rgba {
+    static LOGO: OnceLock<Rgba> = OnceLock::new();
+    LOGO.get_or_init(|| {
+        decode_image(include_bytes!("../../../brand/logo.png")).expect("Screeno-Logo")
+    })
+}
+
 /// `compose_text` zeichnet Ziffern, das Wort Screeno oder einen Hinweis aufrecht in den HDMI-Puffer.
 pub fn compose_text(fb_w: u32, fb_h: u32, rotation: i32, text: &str) -> Rgba {
     let rotation = normalize(rotation);
@@ -184,6 +203,25 @@ fn blit(dst: &mut Rgba, src: &Rgba, fit: Fit) {
             let sy = ((u64::from(dy) * u64::from(src.height)) / u64::from(h)) as u32;
             let color = src.pixel(sx.min(src.width - 1), sy.min(src.height - 1));
             dst.set(x + dx, y + dy, color);
+        }
+    }
+}
+
+fn blit_logo(dst: &mut Rgba, src: &Rgba) {
+    if src.width == 0 || src.height == 0 || dst.width == 0 || dst.height == 0 {
+        return;
+    }
+    let (x0, y0, w, h) = dest_rect(Fit::Contain, src.width, src.height, dst.width, dst.height);
+    if w == 0 || h == 0 {
+        return;
+    }
+    let Some(src_img) = image::RgbaImage::from_raw(src.width, src.height, src.px.clone()) else {
+        return;
+    };
+    let scaled = image::imageops::resize(&src_img, w, h, image::imageops::FilterType::CatmullRom);
+    for dy in 0..h {
+        for dx in 0..w {
+            dst.set(x0 + dx, y0 + dy, scaled.get_pixel(dx, dy).0);
         }
     }
 }
@@ -291,6 +329,22 @@ mod tests {
         assert!(straight.px.chunks(4).any(|p| p == [255, 255, 255, 255]));
         assert_ne!(straight.px, turned.px);
         assert_eq!(compose_text(32, 16, 0, "Screeno").width, 32);
+    }
+
+    #[test]
+    fn brand_logo_sits_on_paper_and_turns() {
+        let frame = compose_brand(320, 180, 0);
+        assert_eq!(frame.pixel(0, 0), PAPER);
+        assert!(
+            frame
+                .px
+                .chunks(4)
+                .any(|p| p[1] > p[0] && p[1] > 60 && p[0] < 80),
+            "das grün der bildschirme fehlt"
+        );
+        let turned = compose_brand(320, 180, 90);
+        assert_eq!((turned.width, turned.height), (320, 180));
+        assert_ne!(frame.px, turned.px);
     }
 
     #[test]

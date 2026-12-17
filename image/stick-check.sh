@@ -56,9 +56,12 @@ else
     fail "Pi 4 setzt die Stromgrenze des Pi 5"
   fi
 fi
+if grep -q '^dtoverlay=vc4-kms' "$DIR/usercfg.txt" \
+  || grep -q '^disable_fw_kms_setup=' "$DIR/usercfg.txt"; then
+  fail "HDMI-Treiber übernimmt den Bildschirm, bevor er geladen ist"
+fi
 cmdline=$(tr -d '\n' < "$DIR/cmdline.txt")
-for tok in modules=loop,squashfs,sd-mod,usb-storage console=tty1 \
-  video=HDMI-A-1:1920x1080@60D video=HDMI-A-2:1920x1080@60D; do
+for tok in modules=loop,squashfs,sd-mod,usb-storage console=tty1 consoleblank=0; do
   case " $cmdline " in
     *" $tok "*) ;;
     *) fail "cmdline ohne $tok" ;;
@@ -66,6 +69,7 @@ for tok in modules=loop,squashfs,sd-mod,usb-storage console=tty1 \
 done
 case " $cmdline " in
   *" quiet "*) fail "cmdline ist still" ;;
+  *" video="*) fail "cmdline erzwingt eine Auflösung" ;;
   *" init=/sbin/screeno-init "*) ;;
   *) fail "cmdline startet nicht screeno-init" ;;
 esac

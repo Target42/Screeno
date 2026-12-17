@@ -72,11 +72,12 @@ xz_uncompressed() {
 rewrite_cmdline() {
   local file=$1 line tok
   line=$(tr -d '\n' < "$file")
-  line=$(printf '%s' "$line" | sed -E 's/(^| )quiet( |$)/ /g')
-  for tok in modules=loop,squashfs,sd-mod,usb-storage console=tty1 \
+  # Keine feste Auflösung. Ein Hochkant-Display nimmt 1920×1080 nicht an,
+  # und der Bildschirm bleibt schwarz, obwohl der Stick läuft.
+  line=$(printf '%s' "$line" | sed -E 's/(^| )quiet( |$)/ /g; s/(^| )video=[^ ]*( |$)/ /g')
+  for tok in modules=loop,squashfs,sd-mod,usb-storage console=tty1 consoleblank=0 \
     vt.global_cursor_default=0 logo.nologo \
-    init=/sbin/screeno-init \
-    video=HDMI-A-1:1920x1080@60D video=HDMI-A-2:1920x1080@60D; do
+    init=/sbin/screeno-init; do
     case " $line " in
       *" $tok "*) ;;
       *) line="$line $tok" ;;
@@ -274,7 +275,6 @@ prepare_stick_boot() {
     if ! grep -q '^disable_splash=1$' "$TREE/config.txt"; then
       printf '\n%s\n' "disable_splash=1" >> "$TREE/config.txt"
     fi
-    printf '%s\n' "usb_max_current_enable=1" "disable_splash=1" > "$TREE/usercfg.txt"
   else
     tmp=$(mktemp)
     grep -v '^usb_max_current_enable=' "$TREE/config.txt" > "$tmp" || true
@@ -282,8 +282,16 @@ prepare_stick_boot() {
     if ! grep -q '^disable_splash=1$' "$TREE/config.txt"; then
       printf '\n%s\n' "disable_splash=1" >> "$TREE/config.txt"
     fi
-    printf '%s\n' "disable_splash=1" > "$TREE/usercfg.txt"
   fi
+  # Der Stick braucht nur die Textkonsole der Firmware. Der KMS-Treiber
+  # liegt als Modul im Modloop und übernimmt HDMI, bevor er geladen ist.
+  # Genau dann werden die gerade sichtbaren Bootmeldungen schwarz.
+  {
+    printf '%s\n' 'disable_splash=1'
+    if [ "$board" = pi5 ]; then
+      printf '%s\n' 'usb_max_current_enable=1'
+    fi
+  } > "$TREE/usercfg.txt"
 }
 
 # Release und Zeitpunkt liegen neben der Kartendatei. Fehlt die Datei und

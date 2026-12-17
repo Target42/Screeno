@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=Screeno
+Description=Screeno Startbild
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/screeno
+ScriptFile=/usr/share/plymouth/themes/screeno/screeno.script

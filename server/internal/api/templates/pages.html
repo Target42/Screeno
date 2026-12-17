@@ -239,11 +239,22 @@
   <div class="wrap{{if or (eq .Section "schleife") (eq .Section "spielplan")}} wide{{end}}">
     <header class="bar">
       <a class="brand" href="/">
-        <svg class="mark" viewBox="0 0 46 32" aria-hidden="true">
-          <rect x="1.2" y="13.6" width="28" height="16.8" rx="3.2" fill="var(--paper)" stroke="currentColor" stroke-width="1.8"/>
-          <rect x="4.6" y="17" width="14.2" height="9.4" rx="1.6" fill="var(--accent)"/>
-          <rect x="22.4" y="1.2" width="22.2" height="29.2" rx="3.2" fill="var(--paper)" stroke="currentColor" stroke-width="1.8"/>
-          <rect x="26" y="6.2" width="15" height="15" rx="1.6" fill="var(--accent)"/>
+        <svg class="mark" viewBox="106 65 436 346" aria-hidden="true">
+          <defs><clipPath id="mark-disc"><circle cx="279" cy="238" r="164"/></clipPath></defs>
+          <circle cx="279" cy="238" r="168" fill="var(--paper)"/>
+          <g clip-path="url(#mark-disc)" fill="none" stroke="currentColor">
+            <ellipse cx="279" cy="238" rx="164" ry="50" stroke-width="2.2" opacity="0.4"/>
+            <ellipse cx="279" cy="238" rx="116" ry="164" stroke-width="2" opacity="0.18"/>
+            <ellipse cx="279" cy="238" rx="58" ry="164" stroke-width="2.2" opacity="0.4"/>
+          </g>
+          <circle cx="279" cy="238" r="168" fill="none" stroke="currentColor" stroke-width="5"/>
+          <path d="M172 142 Q128 198 158 255 Q214 322 300 338" fill="none" stroke="var(--accent)" stroke-width="4.5" stroke-linecap="round"/>
+          <circle cx="172" cy="142" r="8" fill="var(--accent)"/>
+          <circle cx="158" cy="255" r="8" fill="var(--accent)"/>
+          <rect x="251" y="282" width="185" height="111" rx="18" fill="var(--paper)" stroke="currentColor" stroke-width="5"/>
+          <rect x="272" y="304" width="94" height="62" rx="9" fill="var(--accent)"/>
+          <rect x="390" y="200" width="147" height="193" rx="18" fill="var(--paper)" stroke="currentColor" stroke-width="5"/>
+          <rect x="414" y="233" width="99" height="99" rx="9" fill="var(--accent)"/>
         </svg>
         <span>Screeno</span>
       </a>

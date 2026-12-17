@@ -734,7 +734,9 @@ fn slides_of(items: &[SyncItem], paths: &HashMap<String, String>) -> Vec<Slide> 
     items
         .iter()
         .filter_map(|item| {
-            paths.get(&item.url).map(|path| slide_from(item, path.clone()))
+            paths
+                .get(&item.url)
+                .map(|path| slide_from(item, path.clone()))
         })
         .collect()
 }

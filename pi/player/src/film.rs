@@ -91,8 +91,7 @@ impl Film {
         }
         if age > Duration::from_secs(8) {
             fail(&self.slot, "Video lässt sich nicht lesen".into());
-            self.stop
-                .store(true, std::sync::atomic::Ordering::Relaxed);
+            self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
             stop_child(&self.child);
         }
     }
@@ -159,8 +158,7 @@ impl Film {
 
 impl Drop for Film {
     fn drop(&mut self) {
-        self.stop
-            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         stop_child(&self.child);
         if let Some(thread) = self.thread.take() {
             thread::spawn(move || {
@@ -267,7 +265,8 @@ fn command(path: &Path, offset_ms: u64, hardware: bool) -> Command {
         .arg("error")
         .arg("-nostdin");
     if offset_ms > 0 {
-        cmd.arg("-ss").arg(format!("{:.3}", offset_ms as f64 / 1000.0));
+        cmd.arg("-ss")
+            .arg(format!("{:.3}", offset_ms as f64 / 1000.0));
     }
     if hardware {
         cmd.arg("-c:v").arg("h264_v4l2m2m");

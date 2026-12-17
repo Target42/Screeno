@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use screeno_device::{
-    active_at, compose_image, compose_text, decode_image, Fit, Playback, Rgba, Screen, Slide,
-    PLAYBACK_FILE,
+    active_at, compose_brand, compose_image, compose_text, decode_image, Fit, Playback, Rgba,
+    Screen, Slide, PLAYBACK_FILE,
 };
 
 use crate::film::Film;
@@ -45,6 +45,9 @@ struct Hold {
 
 enum Paint {
     Wait,
+    Brand {
+        rotation: i32,
+    },
     Text {
         rotation: i32,
         text: String,
@@ -70,6 +73,7 @@ impl Paint {
     fn key(&self) -> String {
         match self {
             Paint::Wait => "wait".into(),
+            Paint::Brand { rotation } => format!("brand:{rotation}"),
             Paint::Text { rotation, text } => format!("text:{rotation}:{text}"),
             Paint::Image {
                 rotation,
@@ -181,7 +185,7 @@ impl Show {
         self.fresh = false;
         match self.playback.screen.clone() {
             Screen::Wait => Paint::Wait,
-            Screen::Brand => wordmark(rotation),
+            Screen::Brand => logo(rotation),
             Screen::Code { code } | Screen::Notice { text: code } => Paint::Text {
                 rotation,
                 text: code,
@@ -261,15 +265,15 @@ impl Show {
 
     fn paint_slide(&mut self, data: &Path, rotation: i32, item: &Slide, now: Instant) -> Paint {
         if self.broken.contains(&item.path) {
-            return wordmark(rotation);
+            return logo(rotation);
         }
         let Some(path) = media_file(data, &item.path) else {
             self.broken.insert(item.path.clone());
-            return wordmark(rotation);
+            return logo(rotation);
         };
         if !path.is_file() {
             self.broken.insert(item.path.clone());
-            return wordmark(rotation);
+            return logo(rotation);
         }
         let modified = fs::metadata(&path).and_then(|m| m.modified()).ok();
         self.media_paint(rotation, item, path, modified, now)
@@ -290,7 +294,7 @@ impl Show {
             self.broken.clear();
         }
         if items.is_empty() {
-            return wordmark(rotation);
+            return logo(rotation);
         }
         let durations: Vec<u64> = items.iter().map(hold_ms).collect();
         let elapsed = now.saturating_duration_since(self.origin);
@@ -317,7 +321,7 @@ impl Show {
             let modified = fs::metadata(&path).and_then(|m| m.modified()).ok();
             return self.media_paint(rotation, item, path, modified, now);
         }
-        wordmark(rotation)
+        logo(rotation)
     }
 
     fn media_paint(
@@ -391,6 +395,10 @@ impl Show {
                 self.playing = None;
                 Ok(Rgba::black(self.width, self.height))
             }
+            Paint::Brand { rotation } => {
+                self.playing = None;
+                Ok(compose_brand(self.width, self.height, *rotation))
+            }
             Paint::Text { rotation, text } => {
                 self.playing = None;
                 Ok(compose_text(self.width, self.height, *rotation, text))
@@ -405,7 +413,13 @@ impl Show {
                 self.playing = None;
                 let bytes = fs::read(path).map_err(|_| rel.clone())?;
                 let image = decode_image(&bytes).map_err(|_| rel.clone())?;
-                Ok(compose_image(self.width, self.height, *rotation, *fit, &image))
+                Ok(compose_image(
+                    self.width,
+                    self.height,
+                    *rotation,
+                    *fit,
+                    &image,
+                ))
             }
             Paint::Video {
                 rotation,
@@ -473,11 +487,8 @@ fn place(width: u32, height: u32, rotation: i32, fit: Fit, image: Rgba) -> Rgba 
     compose_image(width, height, rotation, fit, &image)
 }
 
-fn wordmark(rotation: i32) -> Paint {
-    Paint::Text {
-        rotation,
-        text: "Screeno".into(),
-    }
+fn logo(rotation: i32) -> Paint {
+    Paint::Brand { rotation }
 }
 
 fn loop_signature(rotation: i32, items: &[Slide]) -> String {
@@ -752,7 +763,10 @@ mod tests {
         show.update(&dir, origin);
         show.update(&dir, origin + Duration::from_secs(10));
         let pixel = show.frame().pixel(400, 400);
-        assert_eq!(pixel[2], 200, "ein fehlendes video wird übersprungen, pixel {pixel:?}");
+        assert_eq!(
+            pixel[2], 200,
+            "ein fehlendes video wird übersprungen, pixel {pixel:?}"
+        );
         assert_eq!(pixel[0], 0);
         let _ = fs::remove_dir_all(dir);
     }
@@ -764,8 +778,12 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let mut show = Show::new(FRAME_W, FRAME_H);
         show.update(&dir, Instant::now());
-        assert!(show.frame().px.chunks(4).any(|p| p == [255, 255, 255, 255]));
-        assert_eq!(show.frame().pixel(0, 0), [0, 0, 0, 255]);
+        assert_eq!(show.frame().pixel(0, 0), [243, 240, 232, 255]);
+        assert!(show
+            .frame()
+            .px
+            .chunks(4)
+            .any(|p| p[1] > p[0] && p[1] > 60 && p[0] < 80));
         let _ = fs::remove_dir_all(dir);
     }
 

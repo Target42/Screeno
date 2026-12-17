@@ -1,6 +1,7 @@
 [Unit]
 Description=Screeno Player
-After=screeno-data.service
+# plymouth-quit gibt die Ausgabe frei. Danach zeichnet der Player dasselbe Logo.
+After=screeno-data.service plymouth-quit.service
 Requires=screeno-data.service
 # Der Framebuffer erscheint erst mit HDMI. Fehlstarts dürfen den Dienst nicht abschalten.
 StartLimitIntervalSec=0

@@ -252,6 +252,82 @@ fetch_base() {
   printf '%s  %s\n' "$BASE_IMG_SHA256" "$WORK/base.img" | sha256sum -c -
 }
 
+# Plymouth zeigt das Logo, sobald die Grafikausgabe steht. Das Thema liegt im
+# Initramfs, damit es vor dem Player da ist. Die Dateien auf der Systempartition
+# bleiben für den laufenden Stand.
+install_boot_logo() {
+  local theme=$SYS/usr/share/plymouth/themes/screeno
+  install -d -m 0755 "$theme" "$SYS/etc/plymouth" "$SYS/etc/initramfs-tools"
+  install -m 0644 "$ROOT/image/plymouth/screeno.plymouth" "$theme/screeno.plymouth"
+  install -m 0644 "$ROOT/image/plymouth/screeno.script" "$theme/screeno.script"
+  install -m 0644 "$ROOT/brand/logo.png" "$theme/logo.png"
+  ln -sfn screeno/screeno.plymouth "$SYS/usr/share/plymouth/themes/default.plymouth"
+  cat > "$SYS/etc/plymouth/plymouthd.conf" <<'EOF'
+[Daemon]
+Theme=screeno
+ShowDelay=0
+DeviceTimeout=8
+EOF
+  mount --bind "$BOOT" "$SYS/boot/firmware"
+  mounts+=("$SYS/boot/firmware")
+  mount -t proc proc "$SYS/proc"
+  mounts+=("$SYS/proc")
+  mount -t sysfs sysfs "$SYS/sys"
+  mounts+=("$SYS/sys")
+  mount --bind /dev "$SYS/dev"
+  mounts+=("$SYS/dev")
+  if [ -d /dev/pts ]; then
+    mount --bind /dev/pts "$SYS/dev/pts"
+    mounts+=("$SYS/dev/pts")
+  fi
+  if ! chroot "$SYS" sh -c 'command -v plymouth >/dev/null'; then
+    rm -f "$SYS/etc/resolv.conf"
+    cp /etc/resolv.conf "$SYS/etc/resolv.conf"
+    mount --bind /etc/resolv.conf "$SYS/etc/resolv.conf"
+    mounts+=("$SYS/etc/resolv.conf")
+    chroot "$SYS" apt-get update
+    chroot "$SYS" apt-get install -y --no-install-recommends plymouth
+    umount "$SYS/etc/resolv.conf"
+    rm -f "$SYS/etc/resolv.conf"
+    ln -sfn /run/NetworkManager/resolv.conf "$SYS/etc/resolv.conf"
+    rm -rf "$SYS/var/lib/apt/lists"/*
+    local kept=() m
+    for m in "${mounts[@]+"${mounts[@]}"}"; do
+      [ "$m" = "$SYS/etc/resolv.conf" ] || kept+=("$m")
+    done
+    mounts=("${kept[@]+"${kept[@]}"}")
+  fi
+  local mod
+  touch "$SYS/etc/initramfs-tools/modules"
+  for mod in vc4 v3d; do
+    grep -qx "$mod" "$SYS/etc/initramfs-tools/modules" || printf '%s\n' "$mod" >> "$SYS/etc/initramfs-tools/modules"
+  done
+  chroot "$SYS" update-initramfs -u
+  local point next=() m
+  for point in "$SYS/dev/pts" "$SYS/dev" "$SYS/sys" "$SYS/proc" "$SYS/boot/firmware"; do
+    if findmnt -n "$point" >/dev/null 2>&1; then
+      umount "$point" || umount -l "$point" || true
+    fi
+  done
+  for m in "${mounts[@]+"${mounts[@]}"}"; do
+    case "$m" in
+      "$SYS/dev/pts"|"$SYS/dev"|"$SYS/sys"|"$SYS/proc"|"$SYS/boot/firmware") ;;
+      *) next+=("$m") ;;
+    esac
+  done
+  if [ "${#next[@]}" -eq 0 ]; then
+    mounts=()
+  else
+    mounts=("${next[@]}")
+  fi
+  local initramfs
+  initramfs=$(find "$BOOT" -maxdepth 1 -type f -name 'initramfs*' -size +1c -print -quit)
+  if [ -z "$initramfs" ]; then
+    echo "Initramfs für das Startlogo fehlt." >&2
+    exit 1
+  fi
+}
+
 rewrite_cmdline() {
   local file=$1 line
   line=$(tr -d '\n' < "$file")
@@ -276,7 +352,7 @@ rewrite_cmdline() {
   if debug_on; then
     toks+=(console=tty1)
   else
-    toks+=(quiet console=tty3)
+    toks+=(quiet splash console=tty3)
   fi
   for tok in "${toks[@]}"; do
     case " $line " in
@@ -476,6 +552,7 @@ EOF
     rm -rf "$SYS/var/lib/apt/lists"/*
     [ "$apt_status" -eq 0 ]
   fi
+  install_boot_logo
   chroot "$SYS" passwd -l root
   awk -F: '$3 >= 1000 && $3 < 65534 {print $1}' "$SYS/etc/passwd" | while read -r user; do
     [ -n "$user" ] || continue
@@ -492,6 +569,10 @@ prepare_boot() {
   rewrite_cmdline "$BOOT/cmdline.txt"
   if ! grep -q '^disable_splash=1$' "$BOOT/config.txt"; then
     printf '\ndisable_splash=1\n' >> "$BOOT/config.txt"
+  fi
+  # Der Regenbogen der Firmware bleibt aus. auto_initramfs lädt das Startlogo.
+  if ! grep -Eq '^(auto_initramfs=1|initramfs )' "$BOOT/config.txt"; then
+    printf '\nauto_initramfs=1\n' >> "$BOOT/config.txt"
   fi
   cp "$BOOT/config.txt" "$BOOT/tryboot.txt"
   printf 'A\n' > "$BOOT/screeno.slot"

@@ -14,7 +14,9 @@ mod sync;
 mod totp;
 
 pub use clock::{parse_rfc3339, Clock};
-pub use frame::{compose_image, compose_text, decode_image, Fit, Rgba, FRAME_H, FRAME_W};
+pub use frame::{
+    compose_brand, compose_image, compose_text, decode_image, Fit, Rgba, FRAME_H, FRAME_W,
+};
 pub use identity::Identity;
 pub use playback::{
     active_at, atomic_write, clamp_seconds, note_player, Active, Plan, PlanDay, PlanPeriod,

@@ -25,51 +25,110 @@ mod linux {
 
     use screeno_device::{Rgba, ScreenSize, SCREEN_FILE};
 
-    use super::{FbFix, FbVar, FBIOGET_FSCREENINFO, FBIOGET_VSCREENINFO};
+    use super::{FbFix, FbVar, FBIOGET_FSCREENINFO, FBIOGET_VSCREENINFO, FBIOPAN_DISPLAY};
     use crate::show::Show;
 
     pub fn run(data: &Path) -> Result<(), String> {
         // HDMI und der Treiber kommen oft erst nach multi-user. Ein früher
         // Abbruch zählt bei systemd als Fehlstart, und nach wenigen Versuchen
         // bleibt der Bildschirm schwarz, während der Agent weiterläuft.
-        let mut fb = wait_for_framebuffer();
+        let mut screens = wait_for_framebuffers();
+        let primary = &screens[0];
         eprintln!(
             "ausgabe framebuffer {}x{} {}bpp",
-            fb.width, fb.height, fb.bits
+            primary.width, primary.height, primary.bits
         );
-        if let Some(size) = ScreenSize::new(fb.width, fb.height) {
+        if let Some(size) = ScreenSize::new(primary.width, primary.height) {
             if let Err(err) = ScreenSize::store(&data.join(SCREEN_FILE), size) {
                 eprintln!("bildschirm: {err}");
             }
         }
-        let mut show = Show::new(fb.width, fb.height);
+        // Die Konsole schreibt sonst danach einen leeren Schirm über den Code.
+        claim_console();
+        let mut show = Show::new(primary.width, primary.height);
         let mut generation = u64::MAX;
+        let mut painted = Instant::now() - Duration::from_secs(2);
         let mut pulse = crate::alive::Pulse::new(data);
         loop {
             pulse.tick();
             show.update(data, Instant::now());
-            if show.generation() != generation {
-                fb.present(show.frame())?;
+            let due = painted.elapsed() >= Duration::from_secs(1);
+            if show.generation() != generation || due {
+                present_all(&mut screens, show.frame())?;
                 generation = show.generation();
+                painted = Instant::now();
             }
             thread::sleep(show.pace());
         }
     }
 
-    fn wait_for_framebuffer() -> Fb {
+    fn wait_for_framebuffers() -> Vec<Fb> {
         let mut seen = String::new();
         loop {
-            match Fb::open() {
-                Ok(fb) => return fb,
+            let found = open_framebuffers();
+            if !found.is_empty() {
+                return found;
+            }
+            let err = match Fb::open("/dev/fb0") {
+                Ok(_) => "Framebuffer ohne Bild".to_string(),
+                Err(err) => err,
+            };
+            if err != seen {
+                eprintln!("framebuffer: {err}");
+                seen = err;
+            }
+            thread::sleep(Duration::from_secs(1));
+        }
+    }
+
+    fn open_framebuffers() -> Vec<Fb> {
+        let mut found = Vec::new();
+        for path in ["/dev/fb0", "/dev/fb1"] {
+            match Fb::open(path) {
+                Ok(fb) => found.push(fb),
                 Err(err) => {
-                    if err != seen {
-                        eprintln!("framebuffer: {err}");
-                        seen = err;
+                    if path == "/dev/fb1" && !Path::new(path).exists() {
+                        continue;
                     }
-                    thread::sleep(Duration::from_secs(1));
+                    if path == "/dev/fb0" {
+                        continue;
+                    }
+                    eprintln!("framebuffer {path}: {err}");
                 }
             }
         }
+        found
+    }
+
+    fn present_all(screens: &mut [Fb], frame: &Rgba) -> Result<(), String> {
+        let mut primary = None;
+        for (index, screen) in screens.iter_mut().enumerate() {
+            if let Err(err) = screen.present(frame) {
+                if index == 0 {
+                    primary = Some(err);
+                } else {
+                    eprintln!("framebuffer: {err}");
+                }
+            }
+        }
+        match primary {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
+    }
+
+    /// KDSETMODE / KD_GRAPHICS. Die Textkonsole gibt den HDMI-Puffer frei.
+    fn claim_console() {
+        let Ok(tty) = OpenOptions::new().read(true).write(true).open("/dev/tty0") else {
+            return;
+        };
+        let _ = unsafe {
+            libc::ioctl(
+                tty.as_raw_fd(),
+                libc::c_ulong::from(0x4B3A),
+                libc::c_int::from(1),
+            )
+        };
     }
 
     struct Fb {
@@ -92,11 +151,11 @@ mod linux {
     }
 
     impl Fb {
-        fn open() -> Result<Self, String> {
+        fn open(path: &str) -> Result<Self, String> {
             let file = OpenOptions::new()
                 .read(true)
                 .write(true)
-                .open("/dev/fb0")
+                .open(path)
                 .map_err(|err| format!("Framebuffer lässt sich nicht öffnen: {err}"))?;
             let var = var_info(file.as_raw_fd())?;
             let fix = fix_info(file.as_raw_fd())?;
@@ -119,6 +178,12 @@ mod linux {
             if fix.line_length < var.xres * bytes {
                 return Err("Zeilenlänge des Framebuffers ist zu kurz".into());
             }
+            let (red, green, blue) = super::reported_channels(
+                var.bits_per_pixel,
+                (var.red.offset, var.red.length),
+                (var.green.offset, var.green.length),
+                (var.blue.offset, var.blue.length),
+            );
             Ok(Self {
                 file,
                 width: var.xres,
@@ -128,16 +193,16 @@ mod linux {
                 xoffset: var.xoffset,
                 yoffset: var.yoffset,
                 red: Channel {
-                    offset: var.red.offset,
-                    length: var.red.length,
+                    offset: red.0,
+                    length: red.1,
                 },
                 green: Channel {
-                    offset: var.green.offset,
-                    length: var.green.length,
+                    offset: green.0,
+                    length: green.1,
                 },
                 blue: Channel {
-                    offset: var.blue.offset,
-                    length: var.blue.length,
+                    offset: blue.0,
+                    length: blue.1,
                 },
             })
         }
@@ -163,7 +228,18 @@ mod linux {
                     .map_err(|err| format!("Framebuffer: {err}"))?;
             }
             let _ = self.file.flush();
+            self.pan();
             Ok(())
+        }
+
+        fn pan(&self) {
+            let mut info = match var_info(self.file.as_raw_fd()) {
+                Ok(info) => info,
+                Err(_) => return,
+            };
+            info.xoffset = self.xoffset;
+            info.yoffset = self.yoffset;
+            let _ = ioctl(self.file.as_raw_fd(), FBIOPAN_DISPLAY, &mut info);
         }
     }
 
@@ -208,6 +284,25 @@ mod linux {
 const FBIOGET_VSCREENINFO: u32 = 0x4600;
 #[cfg(target_os = "linux")]
 const FBIOGET_FSCREENINFO: u32 = 0x4602;
+#[cfg(target_os = "linux")]
+const FBIOPAN_DISPLAY: u32 = 0x4606;
+
+/// Meldet der Treiber keine Farbkanäle, wäre jeder Pixel schwarz.
+/// Der Pi legt 32 Bit als XRGB und 16 Bit als RGB565.
+fn reported_channels(
+    bpp: u32,
+    red: (u32, u32),
+    green: (u32, u32),
+    blue: (u32, u32),
+) -> ((u32, u32), (u32, u32), (u32, u32)) {
+    if red.1 > 0 || green.1 > 0 || blue.1 > 0 {
+        return (red, green, blue);
+    }
+    if bpp == 16 {
+        return ((11, 5), (5, 6), (0, 5));
+    }
+    ((16, 8), (8, 8), (0, 8))
+}
 
 #[repr(C)]
 struct FbBitfield {
@@ -295,3 +390,28 @@ const _: () = assert!(std::mem::offset_of!(FbVar, blue) == 56);
 const _: () = assert!(std::mem::offset_of!(FbFix, smem_start) == 16);
 const _: () = assert!(std::mem::offset_of!(FbFix, line_length) == 48);
 const _: () = assert!(std::mem::offset_of!(FbFix, mmio_start) == 56);
+
+#[cfg(test)]
+mod tests {
+    use super::reported_channels;
+
+    #[test]
+    fn empty_channels_use_the_pi_layout() {
+        assert_eq!(
+            reported_channels(32, (0, 0), (0, 0), (0, 0)),
+            ((16, 8), (8, 8), (0, 8))
+        );
+        assert_eq!(
+            reported_channels(16, (0, 0), (0, 0), (0, 0)),
+            ((11, 5), (5, 6), (0, 5))
+        );
+    }
+
+    #[test]
+    fn reported_channels_stay() {
+        assert_eq!(
+            reported_channels(32, (0, 8), (8, 8), (16, 8)),
+            ((0, 8), (8, 8), (16, 8))
+        );
+    }
+}

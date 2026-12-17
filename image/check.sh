@@ -98,7 +98,7 @@ toks=(
 if [ -f "$A/etc/screeno/debug" ]; then
   toks+=(console=tty1)
 else
-  toks+=(quiet console=tty3)
+  toks+=(quiet splash console=tty3)
 fi
 for tok in "${toks[@]}"; do
   case " $cmdline " in
@@ -109,6 +109,7 @@ done
 if [ -f "$A/etc/screeno/debug" ]; then
   case " $cmdline " in
     *" quiet "*) fail "Debug-Image unterdrückt die Startmeldungen" ;;
+    *" splash "*) fail "Debug-Image zeigt das Startlogo" ;;
     *" console=tty3 "*) fail "Debug-Konsole liegt nicht auf HDMI" ;;
   esac
 fi
@@ -127,6 +128,13 @@ gitver=$(awk -F= '$1=="GIT" { gsub(/[[:space:]]/, "", $2); print $2; exit }' \
 [ ! -e "$MNT/boot/ssh" ] || fail "SSH ist über die Bootpartition eingeschaltet"
 [ ! -e "$MNT/boot/userconf.txt" ] || fail "userconf liegt noch auf der Bootpartition"
 grep -q '^disable_splash=1$' "$MNT/boot/config.txt" || fail "disable_splash fehlt"
+grep -Eq '^(auto_initramfs=1|initramfs )' "$MNT/boot/config.txt" || fail "Initramfs wird nicht geladen"
+initramfs=$(find "$MNT/boot" -maxdepth 1 -type f -name 'initramfs*' -size +1c -print -quit)
+[ -n "$initramfs" ] || fail "Initramfs fehlt"
+[ -x "$A/usr/bin/plymouth" ] || fail "Plymouth fehlt"
+[ -f "$A/usr/share/plymouth/themes/screeno/screeno.script" ] || fail "Startlogo fehlt"
+[ -s "$A/usr/share/plymouth/themes/screeno/logo.png" ] || fail "Logobild fehlt"
+grep -q '^Theme=screeno$' "$A/etc/plymouth/plymouthd.conf" || fail "Plymouth-Thema fehlt"
 [ -s "$MNT/boot/screeno.board" ] || fail "Modell fehlt"
 board=$(tr -d '[:space:]' < "$MNT/boot/screeno.board")
 board_ok "$board" || fail "Modell $board"

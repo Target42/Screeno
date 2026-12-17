@@ -1,0 +1,28 @@
+Window.SetBackgroundTopColor(0.953, 0.941, 0.910);
+Window.SetBackgroundBottomColor(0.953, 0.941, 0.910);
+
+logo.image = Image("logo.png");
+logo.sprite = Sprite();
+logo.width = 0;
+logo.height = 0;
+
+fun place() {
+    width = Window.GetWidth();
+    height = Window.GetHeight();
+    if (width < 2 || height < 2) {
+        return;
+    }
+    if (logo.width == width && logo.height == height) {
+        return;
+    }
+    logo.width = width;
+    logo.height = height;
+    fit = Math.Min(width / logo.image.GetWidth(), height / logo.image.GetHeight());
+    drawn_width = logo.image.GetWidth() * fit;
+    drawn_height = logo.image.GetHeight() * fit;
+    logo.sprite.SetImage(logo.image.Scale(drawn_width, drawn_height));
+    logo.sprite.SetX(Window.GetX() + (width - drawn_width) / 2);
+    logo.sprite.SetY(Window.GetY() + (height - drawn_height) / 2);
+}
+
+Window.SetRefreshFunction(place);
