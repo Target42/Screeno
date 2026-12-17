@@ -125,7 +125,7 @@ mod linux {
         let _ = unsafe {
             libc::ioctl(
                 tty.as_raw_fd(),
-                libc::c_ulong::from(0x4B3A),
+                libc::c_ulong::from(0x4B3Au32),
                 libc::c_int::from(1),
             )
         };
