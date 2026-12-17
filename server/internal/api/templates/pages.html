@@ -256,7 +256,22 @@
       {{end}}
     </header>
     <main>
-      {{if and .Error (ne .Kind "message") (not .AdsDialog)}}<p class="error">{{.Error}}</p>{{end}}
+      {{if and .Error (eq .Kind "devices") (not .AdsDialog)}}
+      <dialog id="fault" class="window" open>
+        <h2>Das hat nicht geklappt</h2>
+        <p class="error">{{.Error}}</p>
+        <form method="dialog" class="actions">
+          <button type="submit" class="quiet" autofocus>Schließen</button>
+        </form>
+      </dialog>
+      <script>
+        var fault = document.getElementById("fault");
+        if (fault && fault.showModal) {
+          fault.close();
+          fault.showModal();
+        }
+      </script>
+      {{else if and .Error (ne .Kind "message") (not .AdsDialog)}}<p class="error">{{.Error}}</p>{{end}}
       {{if .Notice}}<p class="notice">{{.Notice}}</p>{{end}}
       {{if eq .Kind "setup"}}
       <section class="card">
@@ -473,33 +488,43 @@
             form.addEventListener("submit", function (e) {
               if (form.dataset.fitted === "1") return;
               if (!input || !input.files || !input.files.length) return;
-              if (typeof createImageBitmap !== "function" || typeof DataTransfer !== "function") return;
+              var files = Array.prototype.slice.call(input.files);
+              var needsFit = false;
+              for (var n = 0; n < files.length; n++) {
+                if (fitType(files[n])) { needsFit = true; break; }
+              }
+              if (!needsFit || typeof createImageBitmap !== "function" || typeof DataTransfer !== "function") {
+                if (button) button.textContent = "Wird hochgeladen…";
+                return;
+              }
               e.preventDefault();
               if (button) {
                 button.disabled = true;
                 button.textContent = "Wird verkleinert…";
               }
-              var files = Array.prototype.slice.call(input.files);
               fitFiles(files, landW, landH, portW, portH).then(function (fitted) {
-                var transfer = new DataTransfer();
-                for (var i = 0; i < fitted.length; i++) transfer.items.add(fitted[i]);
-                input.files = transfer.files;
-                form.dataset.fitted = "1";
-                if (button) {
-                  button.disabled = false;
-                  button.textContent = buttonLabel;
+                var changed = false;
+                for (var i = 0; i < fitted.length; i++) {
+                  if (fitted[i] !== files[i]) { changed = true; break; }
                 }
-                if (form.requestSubmit) form.requestSubmit();
-                else form.submit();
+                if (changed) {
+                  var transfer = new DataTransfer();
+                  for (var j = 0; j < fitted.length; j++) transfer.items.add(fitted[j]);
+                  input.files = transfer.files;
+                }
+                sendUpload();
               }).catch(function () {
+                sendUpload();
+              });
+              function sendUpload() {
                 form.dataset.fitted = "1";
                 if (button) {
                   button.disabled = false;
-                  button.textContent = buttonLabel;
+                  button.textContent = "Wird hochgeladen…";
                 }
                 if (form.requestSubmit) form.requestSubmit();
                 else form.submit();
-              });
+              }
             });
           })();
           function fitFiles(files, landW, landH, portW, portH) {

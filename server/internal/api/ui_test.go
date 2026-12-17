@@ -334,7 +334,7 @@ func TestBrowserUploadsImageIntoLoop(t *testing.T) {
 	base := strings.TrimSuffix(loc.Path, "/geraete")
 	page := b.get(base+"/bilder", http.StatusOK)
 	loopPage := b.get(base+"/schleife", http.StatusOK)
-	if !strings.Contains(page, "Noch kein Bild") || strings.Contains(page, "Gerät koppeln") || !strings.Contains(loopPage, "Die Schleife ist leer") || !strings.Contains(loopPage, domain.DefaultGroupName) {
+	if !strings.Contains(page, "Noch kein Bild") || strings.Contains(page, "Gerät koppeln") || !strings.Contains(page, "Wird hochgeladen") || !strings.Contains(loopPage, "Die Schleife ist leer") || !strings.Contains(loopPage, domain.DefaultGroupName) {
 		t.Fatalf("empty library: %s\n%s", page, loopPage)
 	}
 
@@ -366,7 +366,7 @@ func TestBrowserUploadsImageIntoLoop(t *testing.T) {
 		t.Fatalf("duration: %s", page)
 	}
 	_, rejected := b.submitFile(base+"/medien", page, "bild.gif", []byte("GIF89a not an image"), http.StatusBadRequest)
-	if !strings.Contains(rejected, "Nur JPEG, PNG oder MP4") {
+	if !strings.Contains(rejected, "Nur JPEG, PNG oder MP4") || !strings.Contains(rejected, `id="fault"`) || strings.Count(rejected, `<p class="error">`) != 1 {
 		t.Fatalf("gif: %s", rejected)
 	}
 

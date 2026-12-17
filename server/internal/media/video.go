@@ -212,7 +212,11 @@ func render(ctx context.Context, dir, in, name string, w, h int) ([]byte, error)
 func run(ctx context.Context, name string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, transcodeTimeout)
 	defer cancel()
+	if name == "ffmpeg" {
+		args = append([]string{"-nostdin"}, args...)
+	}
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Stdin = bytes.NewReader(nil)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

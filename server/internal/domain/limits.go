@@ -24,8 +24,9 @@ const (
 	MaxImageBytes = 25 << 20
 	MaxImageEdge  = 8192
 
-	// MaxVideoBytes begrenzt ein Video, bevor ffmpeg es wandelt.
-	MaxVideoBytes = 64 << 20
+	// MaxVideoBytes begrenzt die Originaldatei, bevor ffmpeg sie wandelt.
+	// 256 MB lassen eine hohe Bitrate zu, etwa 30 Sekunden von einer Drohne.
+	MaxVideoBytes = 256 << 20
 
 	// MaxLoopItems begrenzt eine Schleife.
 	MaxLoopItems = 500

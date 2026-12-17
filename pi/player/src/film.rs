@@ -15,6 +15,7 @@ struct Slot {
     image: Rgba,
     ended: bool,
     failed: bool,
+    hardware: bool,
     error: String,
 }
 
@@ -24,6 +25,8 @@ pub struct Film {
     child: Arc<Mutex<Option<Child>>>,
     thread: Option<JoinHandle<()>>,
     seen: u64,
+    born: Instant,
+    nudged: bool,
 }
 
 pub fn fits_pi4_decoder(width: u32, height: u32) -> bool {
@@ -31,29 +34,67 @@ pub fn fits_pi4_decoder(width: u32, height: u32) -> bool {
 }
 
 impl Film {
+    /// `start` kehrt sofort zurück. Der Decoder läuft im Hintergrund,
+    /// damit der Player nicht auf dem letzten Bild stehen bleibt.
+    pub fn start(path: &Path, offset_ms: u64) -> Self {
+        let slot = Arc::new(Mutex::new(Slot {
+            index: 0,
+            image: Rgba::black(2, 2),
+            ended: false,
+            failed: false,
+            hardware: false,
+            error: String::new(),
+        }));
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let child = Arc::new(Mutex::new(None));
+        let slot_thread = Arc::clone(&slot);
+        let stop_thread = Arc::clone(&stop);
+        let child_thread = Arc::clone(&child);
+        let path = path.to_path_buf();
+        let thread = thread::spawn(move || {
+            play_file(&path, offset_ms, &slot_thread, &stop_thread, &child_thread);
+        });
+        Self {
+            slot,
+            stop,
+            child,
+            thread: Some(thread),
+            seen: 0,
+            born: Instant::now(),
+            nudged: false,
+        }
+    }
+
     pub fn open(path: &Path, offset_ms: u64) -> Result<Self, String> {
-        let info = probe(path)?;
-        let hardware = fits_pi4_decoder(info.width, info.height) && h264_hardware();
-        let mut film = spawn(path, offset_ms, info, hardware)?;
-        if film.wait_frame(Duration::from_millis(1500)) {
+        let mut film = Self::start(path, offset_ms);
+        if film.wait_frame(Duration::from_secs(5)) {
             film.note_seen();
             return Ok(film);
         }
-        if hardware {
-            drop(film);
-            let mut film = spawn(path, offset_ms, info, false)?;
-            if film.failed() {
-                return Err(film.error());
-            }
-            let _ = film.wait_frame(Duration::from_millis(2000));
-            film.note_seen();
-            return Ok(film);
+        Err(film.error())
+    }
+
+    /// `nudge` bricht einen hängenden Hardware-Decoder ab und gibt danach auf.
+    pub fn nudge(&mut self) {
+        let (index, failed, hardware) = match self.slot.lock() {
+            Ok(slot) => (slot.index, slot.failed, slot.hardware),
+            Err(_) => return,
+        };
+        if failed || index > 0 {
+            return;
         }
-        if film.failed() {
-            return Err(film.error());
+        let age = self.born.elapsed();
+        if hardware && !self.nudged && age > Duration::from_millis(1500) {
+            self.nudged = true;
+            stop_child(&self.child);
+            return;
         }
-        film.note_seen();
-        Ok(film)
+        if age > Duration::from_secs(8) {
+            fail(&self.slot, "Video lässt sich nicht lesen".into());
+            self.stop
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            stop_child(&self.child);
+        }
     }
 
     pub fn frame(&self) -> Option<Rgba> {
@@ -98,9 +139,10 @@ impl Film {
         }
     }
 
-    fn wait_frame(&self, limit: Duration) -> bool {
+    fn wait_frame(&mut self, limit: Duration) -> bool {
         let start = Instant::now();
         while start.elapsed() < limit {
+            self.nudge();
             if let Ok(slot) = self.slot.lock() {
                 if slot.index > 0 {
                     return true;
@@ -121,7 +163,9 @@ impl Drop for Film {
             .store(true, std::sync::atomic::Ordering::Relaxed);
         stop_child(&self.child);
         if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            thread::spawn(move || {
+                let _ = thread.join();
+            });
         }
     }
 }
@@ -133,53 +177,27 @@ struct Info {
     frame: Duration,
 }
 
-fn spawn(path: &Path, offset_ms: u64, info: Info, hardware: bool) -> Result<Film, String> {
-    let slot = Arc::new(Mutex::new(Slot {
-        index: 0,
-        image: Rgba::black(info.width, info.height),
-        ended: false,
-        failed: false,
-        error: String::new(),
-    }));
-    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let child = Arc::new(Mutex::new(None));
-    let slot_thread = Arc::clone(&slot);
-    let stop_thread = Arc::clone(&stop);
-    let child_thread = Arc::clone(&child);
-    let path = path.to_path_buf();
-    let thread = thread::spawn(move || {
-        play(
-            &path,
-            offset_ms,
-            info,
-            hardware,
-            &slot_thread,
-            &stop_thread,
-            &child_thread,
-        );
-    });
-    let seen = 0;
-    Ok(Film {
-        slot,
-        stop,
-        child,
-        thread: Some(thread),
-        seen,
-    })
-}
-
-fn play(
+fn play_file(
     path: &Path,
     offset_ms: u64,
-    info: Info,
-    mut hardware: bool,
     slot: &Mutex<Slot>,
     stop: &std::sync::atomic::AtomicBool,
     child_slot: &Mutex<Option<Child>>,
 ) {
+    let info = match probe(path) {
+        Ok(info) => info,
+        Err(err) => {
+            fail(slot, err);
+            return;
+        }
+    };
+    let mut hardware = fits_pi4_decoder(info.width, info.height) && h264_hardware();
     loop {
         if stop.load(std::sync::atomic::Ordering::Relaxed) {
             return;
+        }
+        if let Ok(mut slot) = slot.lock() {
+            slot.hardware = hardware;
         }
         let mut child = match command(path, offset_ms, hardware).spawn() {
             Ok(child) => child,
@@ -190,7 +208,9 @@ fn play(
         };
         let Some(mut stdout) = child.stdout.take() else {
             let _ = child.kill();
-            let _ = child.wait();
+            thread::spawn(move || {
+                let _ = child.wait();
+            });
             fail(slot, "ffmpeg liefert keine Bilder".into());
             return;
         };
@@ -219,6 +239,7 @@ fn play(
                     fail(slot, "Video lässt sich nicht lesen".into());
                 } else if let Ok(mut slot) = slot.lock() {
                     slot.ended = true;
+                    slot.hardware = false;
                 }
                 return;
             }
@@ -232,6 +253,7 @@ fn play(
             if let Ok(mut slot) = slot.lock() {
                 slot.image = image;
                 slot.index = index;
+                slot.hardware = false;
             }
         }
     }
@@ -267,20 +289,43 @@ fn command(path: &Path, offset_ms: u64, hardware: bool) -> Command {
 fn probe(path: &Path) -> Result<Info, String> {
     let mut cmd = Command::new("ffprobe");
     hide_window(&mut cmd);
-    let out = cmd
-        .args([
-            "-v",
-            "error",
-            "-select_streams",
-            "v:0",
-            "-show_entries",
-            "stream=width,height,avg_frame_rate",
-            "-of",
-            "json",
-        ])
-        .arg(path)
-        .output()
-        .map_err(|_| "ffmpeg fehlt".to_string())?;
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    cmd.args([
+        "-v",
+        "error",
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "stream=width,height,avg_frame_rate",
+        "-of",
+        "json",
+    ])
+    .arg(path);
+    let mut child = cmd.spawn().map_err(|_| "ffmpeg fehlt".to_string())?;
+    let started = Instant::now();
+    let status = loop {
+        if started.elapsed() > Duration::from_secs(5) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Video lässt sich nicht lesen".into());
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => thread::sleep(Duration::from_millis(20)),
+            Err(_) => return Err("Video lässt sich nicht lesen".into()),
+        }
+    };
+    let mut stdout = Vec::new();
+    if let Some(mut pipe) = child.stdout.take() {
+        let _ = pipe.read_to_end(&mut stdout);
+    }
+    let out = std::process::Output {
+        status,
+        stdout,
+        stderr: Vec::new(),
+    };
     if !out.status.success() {
         return Err("Video lässt sich nicht lesen".into());
     }
@@ -373,8 +418,10 @@ fn stop_child(child_slot: &Mutex<Option<Child>>) {
     let Some(mut child) = child_slot.lock().ok().and_then(|mut guard| guard.take()) else {
         return;
     };
-    let _ = child.kill();
-    let _ = child.wait();
+    thread::spawn(move || {
+        let _ = child.kill();
+        let _ = child.wait();
+    });
 }
 
 fn fail(slot: &Mutex<Slot>, error: String) {

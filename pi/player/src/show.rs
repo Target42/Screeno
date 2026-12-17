@@ -212,7 +212,7 @@ impl Show {
             return self.describe_loop(data, rotation, &desired, items, now);
         }
         if let Some(hold) = self.hold.clone() {
-            if now < hold.until {
+            if now < hold.until && !self.broken.contains(&hold.slide.path) {
                 return self.paint_slide(data, rotation, &hold.slide, now);
             }
             self.hold = None;
@@ -367,6 +367,7 @@ impl Show {
         let Some(playing) = self.playing.as_mut() else {
             return;
         };
+        playing.film.nudge();
         if playing.film.failed() {
             let rel = playing.rel.clone();
             self.log(&rel, &format!("video {rel} bricht ab"));
@@ -415,9 +416,11 @@ impl Show {
                 ..
             } => {
                 self.playing = None;
-                let film = Film::open(path, offset.as_millis() as u64).map_err(|_| rel.clone())?;
-                let image = film.frame().unwrap_or_else(|| Rgba::black(2, 2));
-                let frame = place(self.width, self.height, *rotation, *fit, image);
+                let film = Film::start(path, offset.as_millis() as u64);
+                let frame = match film.frame() {
+                    Some(image) => place(self.width, self.height, *rotation, *fit, image),
+                    None => self.frame.clone(),
+                };
                 self.playing = Some(Playing {
                     film,
                     rotation: *rotation,
@@ -649,6 +652,108 @@ mod tests {
         );
         show.update_at(&dir, origin + Duration::from_secs(10), eleven);
         assert_eq!(show.frame().pixel(400, 400)[1], 180);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_video_plays_and_the_loop_continues() {
+        if std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("screeno-video-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("media")).unwrap();
+        write_png(&dir.join("media").join("red.png"), [200, 0, 0, 255]);
+        write_png(&dir.join("media").join("blue.png"), [0, 0, 200, 255]);
+        let video = dir.join("media").join("green.mp4");
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=lime:s=64x64:d=0.4",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-an",
+            ])
+            .arg(&video)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        store(
+            &dir,
+            0,
+            vec![
+                slide("media/red.png", 10),
+                Slide {
+                    path: "media/green.mp4".into(),
+                    duration_seconds: 1,
+                    duration_ms: 1000,
+                    fit: Fit::Exact,
+                },
+                slide("media/blue.png", 10),
+            ],
+        );
+        let origin = Instant::now();
+        let mut show = Show::new(FRAME_W, FRAME_H);
+        show.update(&dir, origin);
+        assert_eq!(show.frame().pixel(400, 400)[0], 200);
+
+        let at = origin + Duration::from_secs(10);
+        let mut green = false;
+        for _ in 0..40 {
+            show.update(&dir, at);
+            let pixel = show.frame().pixel(400, 400);
+            if pixel[1] > 180 && pixel[0] < 40 {
+                green = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(green, "das video ersetzt das logo");
+
+        show.update(&dir, at + Duration::from_secs(1));
+        assert_eq!(
+            show.frame().pixel(400, 400)[2],
+            200,
+            "nach dem video läuft die schleife weiter"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_missing_video_does_not_stop_the_loop() {
+        let dir = std::env::temp_dir().join(format!("screeno-miss-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("media")).unwrap();
+        write_png(&dir.join("media").join("red.png"), [200, 0, 0, 255]);
+        write_png(&dir.join("media").join("blue.png"), [0, 0, 200, 255]);
+        store(
+            &dir,
+            0,
+            vec![
+                slide("media/red.png", 10),
+                slide("media/gone.mp4", 10),
+                slide("media/blue.png", 10),
+            ],
+        );
+        let origin = Instant::now();
+        let mut show = Show::new(FRAME_W, FRAME_H);
+        show.update(&dir, origin);
+        show.update(&dir, origin + Duration::from_secs(10));
+        let pixel = show.frame().pixel(400, 400);
+        assert_eq!(pixel[2], 200, "ein fehlendes video wird übersprungen, pixel {pixel:?}");
+        assert_eq!(pixel[0], 0);
         let _ = fs::remove_dir_all(dir);
     }
 
