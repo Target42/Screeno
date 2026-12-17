@@ -29,7 +29,10 @@ mod linux {
     use crate::show::Show;
 
     pub fn run(data: &Path) -> Result<(), String> {
-        let mut fb = Fb::open()?;
+        // HDMI und der Treiber kommen oft erst nach multi-user. Ein früher
+        // Abbruch zählt bei systemd als Fehlstart, und nach wenigen Versuchen
+        // bleibt der Bildschirm schwarz, während der Agent weiterläuft.
+        let mut fb = wait_for_framebuffer();
         eprintln!(
             "ausgabe framebuffer {}x{} {}bpp",
             fb.width, fb.height, fb.bits
@@ -50,6 +53,22 @@ mod linux {
                 generation = show.generation();
             }
             thread::sleep(show.pace());
+        }
+    }
+
+    fn wait_for_framebuffer() -> Fb {
+        let mut seen = String::new();
+        loop {
+            match Fb::open() {
+                Ok(fb) => return fb,
+                Err(err) => {
+                    if err != seen {
+                        eprintln!("framebuffer: {err}");
+                        seen = err;
+                    }
+                    thread::sleep(Duration::from_secs(1));
+                }
+            }
         }
     }
 

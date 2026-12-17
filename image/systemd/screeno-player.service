@@ -2,6 +2,8 @@
 Description=Screeno Player
 After=screeno-data.service
 Requires=screeno-data.service
+# Der Framebuffer erscheint erst mit HDMI. Fehlstarts dürfen den Dienst nicht abschalten.
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
