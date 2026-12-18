@@ -59,6 +59,11 @@ func (s *Server) hello(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
+	dev, err = s.noteCard(r, dev)
+	if err != nil {
+		internal(w, err)
+		return
+	}
 	state := s.deviceState(dev)
 	s.attachUpdate(dev, state)
 	writeJSON(w, http.StatusOK, state)
@@ -76,6 +81,11 @@ func (s *Server) sync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dev, err = s.noteSoftware(r, dev, "", "", "")
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	dev, err = s.noteCard(r, dev)
 	if err != nil {
 		internal(w, err)
 		return
@@ -434,6 +444,18 @@ func deviceJSON(dev store.Device, suggestion place.Place) map[string]any {
 	if dev.SoftwareBuilt != "" {
 		item["software_built"] = dev.SoftwareBuilt
 	}
+	if dev.DiskFree != nil {
+		item["disk_free_bytes"] = *dev.DiskFree
+	}
+	if dev.DiskTotal != nil {
+		item["disk_total_bytes"] = *dev.DiskTotal
+	}
+	if dev.ImageCount != nil {
+		item["image_count"] = *dev.ImageCount
+	}
+	if dev.VideoCount != nil {
+		item["video_count"] = *dev.VideoCount
+	}
 	return item
 }
 
@@ -458,6 +480,50 @@ func putScreen(item map[string]any, dev store.Device) {
 		item["screen_width"] = dev.ScreenWidth
 		item["screen_height"] = dev.ScreenHeight
 	}
+}
+
+// noteCard speichert Platz und Medienzahl der Datenpartition. Fehlende Kopffelder bleiben stehen.
+func (s *Server) noteCard(r *http.Request, dev store.Device) (store.Device, error) {
+	free, freeOK := headerCount(r, "X-Screeno-Free")
+	total, totalOK := headerCount(r, "X-Screeno-Total")
+	images, imagesOK := headerCount(r, "X-Screeno-Images")
+	videos, videosOK := headerCount(r, "X-Screeno-Videos")
+	if !freeOK && !totalOK && !imagesOK && !videosOK {
+		return dev, nil
+	}
+	var freeP, totalP, imagesP, videosP *int64
+	if freeOK {
+		freeP = &free
+		dev.DiskFree = freeP
+	}
+	if totalOK {
+		totalP = &total
+		dev.DiskTotal = totalP
+	}
+	if imagesOK {
+		imagesP = &images
+		dev.ImageCount = imagesP
+	}
+	if videosOK {
+		videosP = &videos
+		dev.VideoCount = videosP
+	}
+	if err := s.store.SetCard(r.Context(), dev.ID, freeP, totalP, imagesP, videosP); err != nil {
+		return dev, err
+	}
+	return dev, nil
+}
+
+func headerCount(r *http.Request, name string) (int64, bool) {
+	raw := strings.TrimSpace(r.Header.Get(name))
+	if raw == "" {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n < 0 || n > 1<<52 {
+		return 0, false
+	}
+	return n, true
 }
 
 // noteScreen speichert eine mitgeschickte Bildgröße. Fehlt sie, bleibt der letzte Wert.

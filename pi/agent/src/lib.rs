@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -507,6 +508,15 @@ impl Agent {
         if !self.software.built.is_empty() {
             request = request.set("X-Screeno-Built", &self.software.built);
         }
+        let (images, videos) = media_counts(&self.cfg.data.join("media"));
+        request = request
+            .set("X-Screeno-Images", &images.to_string())
+            .set("X-Screeno-Videos", &videos.to_string());
+        if let Some((free, total)) = disk_bytes(&self.cfg.data) {
+            request = request
+                .set("X-Screeno-Free", &free.to_string())
+                .set("X-Screeno-Total", &total.to_string());
+        }
         request
     }
 
@@ -774,5 +784,86 @@ fn env_or(key: &str, fallback: &str) -> String {
     match std::env::var(key) {
         Ok(value) if !value.trim().is_empty() => value,
         _ => fallback.to_string(),
+    }
+}
+
+/// Zählt Bild- und Videodateien im Medienordner. Unterordner zählen nicht mit.
+fn media_counts(dir: &Path) -> (u64, u64) {
+    let mut images = 0;
+    let mut videos = 0;
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(_) => return (0, 0),
+    };
+    for entry in entries.flatten() {
+        if !entry.path().is_file() {
+            continue;
+        }
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        match media_kind(&name) {
+            Some(true) => images += 1,
+            Some(false) => videos += 1,
+            None => {}
+        }
+    }
+    (images, videos)
+}
+
+fn media_kind(name: &str) -> Option<bool> {
+    let ext = name.rsplit('.').next()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "jpg" | "jpeg" | "png" => Some(true),
+        "mp4" => Some(false),
+        _ => None,
+    }
+}
+
+/// Freier und gesamter Platz des Dateisystems, auf dem `path` liegt.
+fn disk_bytes(path: &Path) -> Option<(u64, u64)> {
+    let path = path.to_str()?;
+    let output = Command::new("df")
+        .args(["-B1", "--output=size,avail", path])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut nums = text
+        .split_whitespace()
+        .filter_map(|word| word.parse::<u64>().ok());
+    let total = nums.next()?;
+    let free = nums.next()?;
+    Some((free, total))
+}
+
+#[cfg(test)]
+mod card_tests {
+    use super::{disk_bytes, media_counts};
+    use std::fs;
+    use std::path::Path;
+
+    #[test]
+    fn media_counts_split_images_and_videos() {
+        let dir = std::env::temp_dir().join(format!("screeno-media-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("nested")).unwrap();
+        for name in ["a.JPG", "b.jpeg", "c.png", "skip.txt", "clip.MP4"] {
+            fs::write(dir.join(name), b"x").unwrap();
+        }
+        fs::write(dir.join("nested").join("hidden.png"), b"x").unwrap();
+        assert_eq!(media_counts(&dir), (3, 1));
+        assert_eq!(media_counts(&dir.join("missing")), (0, 0));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn disk_bytes_reports_a_filesystem_when_df_exists() {
+        let Some((free, total)) = disk_bytes(Path::new(".")) else {
+            return;
+        };
+        assert!(total > 0);
+        assert!(free <= total);
     }
 }

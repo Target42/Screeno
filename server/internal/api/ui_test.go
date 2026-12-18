@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -726,6 +728,115 @@ func mediaID(t *testing.T, body string) string {
 		t.Fatalf("media id missing: %s", body)
 	}
 	return body[i+len(needle) : i+len(needle)+32]
+}
+
+func TestBrowserUpdateWhenVersionsDiffer(t *testing.T) {
+	t.Parallel()
+	ts, _, dir := startServer(t)
+	b := newBrowser(t, ts.URL)
+	setup := b.get("/", http.StatusOK)
+	_, home := b.submit("/einrichten", setup, map[string]string{
+		"name": "Plattform", "email": "leitung@example.de", "password": "admin-passwort",
+	}, http.StatusOK)
+	createdURL, created := b.submit("/kunden", home, map[string]string{
+		"name": "Nord", "email": "nord@example.de", "password": "kunden-passwort",
+	}, http.StatusOK)
+	if !strings.HasSuffix(createdURL.Path, "/geraete") {
+		t.Fatalf("kunde %s", createdURL)
+	}
+
+	id, secret := testDevice(t)
+	dev := deviceClient{t: t, base: ts.URL, id: id, secret: secret, version: "1.5", board: "pi4"}
+	var hello struct {
+		PairingCode string `json:"pairing_code"`
+	}
+	dev.json(http.MethodPost, "/v1/devices/hello", map[string]string{"id": id, "secret": secret}, &hello, http.StatusOK)
+	customer := strings.TrimSuffix(createdURL.Path, "/geraete")
+	_, paired := b.submit(customer+"/koppeln", created, map[string]string{"code": hello.PairingCode}, http.StatusOK)
+	if strings.Contains(paired, "Jetzt aktualisieren") {
+		t.Fatalf("ohne angebot: %s", paired)
+	}
+
+	writeBoardOffer(t, dir, "pi4", "1.6", "stand 1.6\nalle\n")
+	page := b.get(createdURL.Path, http.StatusOK)
+	for _, want := range []string{"1.5", "Stand 1.6 ist veröffentlicht", "Das Gerät holt ihn in der Nacht.", "Jetzt aktualisieren"} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("missing %q in %s", want, page)
+		}
+	}
+	_, updated := b.submit(createdURL.Path, page, map[string]string{
+		"op": "update", "device_id": id,
+	}, http.StatusOK)
+	if strings.Contains(updated, "Jetzt aktualisieren") || !strings.Contains(updated, "Das Gerät holt den Stand beim nächsten Kontakt.") || !strings.Contains(updated, "Das Gerät holt ihn beim nächsten Kontakt.") {
+		t.Fatalf("nach dem knopf: %s", updated)
+	}
+	body, err := os.ReadFile(filepath.Join(dir, "updates", "pi4.angebot"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), "sofort "+id) {
+		t.Fatalf("angebot %s", body)
+	}
+
+	dev.version = "1.6"
+	dev.json(http.MethodPost, "/v1/devices/hello", map[string]string{"id": id, "secret": secret}, &struct{}{}, http.StatusOK)
+	same := b.get(createdURL.Path, http.StatusOK)
+	if strings.Contains(same, "Jetzt aktualisieren") || strings.Contains(same, "Stand 1.6 ist veröffentlicht") {
+		t.Fatalf("gleiche version: %s", same)
+	}
+}
+
+func TestBrowserShowsCardUse(t *testing.T) {
+	t.Parallel()
+	ts, _, _ := startServer(t)
+	b := newBrowser(t, ts.URL)
+	setup := b.get("/", http.StatusOK)
+	_, home := b.submit("/einrichten", setup, map[string]string{
+		"name": "Plattform", "email": "leitung@example.de", "password": "admin-passwort",
+	}, http.StatusOK)
+	createdURL, created := b.submit("/kunden", home, map[string]string{
+		"name": "Nord", "email": "nord@example.de", "password": "kunden-passwort",
+	}, http.StatusOK)
+
+	id, secret := testDevice(t)
+	dev := deviceClient{t: t, base: ts.URL, id: id, secret: secret}
+	var hello struct {
+		PairingCode string `json:"pairing_code"`
+	}
+	dev.json(http.MethodPost, "/v1/devices/hello", map[string]string{"id": id, "secret": secret}, &hello, http.StatusOK)
+	customer := strings.TrimSuffix(createdURL.Path, "/geraete")
+	_, paired := b.submit(customer+"/koppeln", created, map[string]string{"code": hello.PairingCode}, http.StatusOK)
+	if strings.Contains(paired, "GB frei") || strings.Contains(paired, "MB frei") {
+		t.Fatalf("vor der meldung: %s", paired)
+	}
+
+	dev.free = "8388608000"
+	dev.total = "8912896000"
+	dev.images = "12"
+	dev.videos = "3"
+	dev.json(http.MethodGet, "/v1/sync", nil, &struct{}{}, http.StatusOK)
+	page := b.get(createdURL.Path, http.StatusOK)
+	want := "7,8 GB von 8,3 GB frei · 12 Bilder · 3 Videos"
+	if !strings.Contains(page, want) {
+		t.Fatalf("missing %q in %s", want, page)
+	}
+}
+
+func writeBoardOffer(t *testing.T, dir, board, version, text string) {
+	t.Helper()
+	updates := filepath.Join(dir, "updates")
+	if err := os.MkdirAll(updates, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	name := "screeno-" + version + "-" + board + "-update.img.zst"
+	for _, path := range []string{filepath.Join(updates, name), filepath.Join(updates, name+".sig")} {
+		if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(updates, board+".angebot"), []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
 }
 
 type browser struct {

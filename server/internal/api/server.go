@@ -4,6 +4,8 @@
 // Die Seiten im Browser liegen unter /. Ein Gerät weist sich
 // mit den Headern X-Device-Id (UUID) und X-Device-Secret (Base32) aus.
 // X-Screeno-Version, X-Screeno-Board und X-Screeno-Built melden den laufenden Stand.
+// X-Screeno-Free und X-Screeno-Total melden freien und gesamten Platz der Datenpartition.
+// X-Screeno-Images und X-Screeno-Videos zählen die Dateien auf der Karte.
 // Die Version ist die Release-Nummer, der Zeitpunkt sagt, welcher Bau neuer ist.
 //
 //	POST   /v1/accounts

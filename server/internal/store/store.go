@@ -23,7 +23,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const deviceCols = `id, secret, account_id, group_id, last_seen_at, paired_at, created_at, orientation, bottom_edge, address, latitude, longitude, timezone, screen_width, screen_height, software_version, board, software_built, name`
+const deviceCols = `id, secret, account_id, group_id, last_seen_at, paired_at, created_at, orientation, bottom_edge, address, latitude, longitude, timezone, screen_width, screen_height, software_version, board, software_built, name, disk_free_bytes, disk_total_bytes, image_count, video_count`
 
 const accountCols = `id, email, name, role, created_at, address, latitude, longitude, timezone`
 
@@ -112,6 +112,11 @@ type Device struct {
 	SoftwareVersion string
 	Board           string
 	SoftwareBuilt   string
+	// DiskFree ist der freie Platz der Datenpartition in Byte. Nil, solange das Gerät ihn nicht gemeldet hat.
+	DiskFree   *int64
+	DiskTotal  *int64
+	ImageCount *int64
+	VideoCount *int64
 }
 
 // Media ist ein gespeichertes Bild oder Video. PortraitPath ist leer, wenn es keine Hochkantfassung gibt.
@@ -255,7 +260,33 @@ func migrate(db *sql.DB) error {
 			return err
 		}
 	}
+	if version < 13 {
+		if err := migrateV13(db); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func migrateV13(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmts := []string{
+		`ALTER TABLE devices ADD COLUMN disk_free_bytes INTEGER`,
+		`ALTER TABLE devices ADD COLUMN disk_total_bytes INTEGER`,
+		`ALTER TABLE devices ADD COLUMN image_count INTEGER`,
+		`ALTER TABLE devices ADD COLUMN video_count INTEGER`,
+		`INSERT INTO schema_migrations (version) VALUES (13)`,
+	}
+	for _, stmt := range stmts {
+		if _, err := tx.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate v13: %w", err)
+		}
+	}
+	return tx.Commit()
 }
 
 func migrateV12(db *sql.DB) error {
@@ -1311,6 +1342,30 @@ func (s *Store) SetSoftware(ctx context.Context, id, version, board, built strin
 	return err
 }
 
+// SetCard merkt freien und gesamten Platz der Datenpartition und die Zahl der
+// Bilder und Videos. Ein nil-Feld bleibt unverändert. Null ist eine gültige Meldung.
+func (s *Store) SetCard(ctx context.Context, id string, free, total, images, videos *int64) error {
+	sets := make([]string, 0, 4)
+	args := make([]any, 0, 5)
+	add := func(column string, value *int64) {
+		if value == nil {
+			return
+		}
+		sets = append(sets, column+" = ?")
+		args = append(args, *value)
+	}
+	add("disk_free_bytes", free)
+	add("disk_total_bytes", total)
+	add("image_count", images)
+	add("video_count", videos)
+	if len(sets) == 0 {
+		return nil
+	}
+	args = append(args, id)
+	_, err := s.db.ExecContext(ctx, `UPDATE devices SET `+strings.Join(sets, ", ")+` WHERE id = ?`, args...)
+	return err
+}
+
 // SetScreenSize merkt die gemeldete Bildgröße. Die Ausrichtung bleibt unberührt.
 func (s *Store) SetScreenSize(ctx context.Context, id string, width, height int) error {
 	_, err := s.db.ExecContext(ctx,
@@ -1800,9 +1855,11 @@ func scanDevice(sc scanner) (Device, error) {
 	var last, created int64
 	var paired sql.NullInt64
 	var screenWidth, screenHeight sql.NullInt64
+	var diskFree, diskTotal, imageCount, videoCount sql.NullInt64
 	err := sc.Scan(&d.ID, &d.Secret, &account, &group, &last, &paired, &created,
 		&d.Orientation, &bottom, &address, &latitude, &longitude, &timezone,
-		&screenWidth, &screenHeight, &d.SoftwareVersion, &d.Board, &d.SoftwareBuilt, &d.Name)
+		&screenWidth, &screenHeight, &d.SoftwareVersion, &d.Board, &d.SoftwareBuilt, &d.Name,
+		&diskFree, &diskTotal, &imageCount, &videoCount)
 	if err != nil {
 		return Device{}, err
 	}
@@ -1825,7 +1882,19 @@ func scanDevice(sc scanner) (Device, error) {
 	if screenHeight.Valid {
 		d.ScreenHeight = int(screenHeight.Int64)
 	}
+	d.DiskFree = int64Ptr(diskFree)
+	d.DiskTotal = int64Ptr(diskTotal)
+	d.ImageCount = int64Ptr(imageCount)
+	d.VideoCount = int64Ptr(videoCount)
 	return d, nil
+}
+
+func int64Ptr(v sql.NullInt64) *int64 {
+	if !v.Valid {
+		return nil
+	}
+	n := v.Int64
+	return &n
 }
 
 func scanGroup(sc scanner) (Group, error) {

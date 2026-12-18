@@ -31,7 +31,9 @@ case "$src" in
 esac
 
 if command -v parted >/dev/null 2>&1; then
-  parted -s "$disk" resizepart "$part" 100% \
+  # -s bricht ab, sobald parted wegen der eingehängten Partition fragt.
+  # Die Antwort muss auf dem vorgetäuschten Terminal ankommen.
+  printf 'yes\n' | parted ---pretend-input-tty "$disk" resizepart "$part" 100% \
     || echo "screeno-data: Partition $part wurde nicht vergrößert" >&2
 fi
 resize2fs "$src" || echo "screeno-data: Dateisystem bleibt bei der Imagegröße" >&2

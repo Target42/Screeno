@@ -1109,6 +1109,10 @@ type deviceView struct {
 	SoftwareVersion string     `json:"software_version"`
 	Board           string     `json:"board"`
 	SoftwareBuilt   string     `json:"software_built"`
+	DiskFree        *int64     `json:"disk_free_bytes"`
+	DiskTotal       *int64     `json:"disk_total_bytes"`
+	ImageCount      *int64     `json:"image_count"`
+	VideoCount      *int64     `json:"video_count"`
 	Location        *placeBody `json:"location"`
 	Suggested       *placeBody `json:"suggested_location"`
 }
@@ -1273,6 +1277,10 @@ type deviceClient struct {
 	version string
 	board   string
 	built   string
+	free    string
+	total   string
+	images  string
+	videos  string
 }
 
 func (d deviceClient) json(method, p string, in any, out any, status int) {
@@ -1315,6 +1323,18 @@ func (d deviceClient) do(method, p string, in any, status int) []byte {
 	}
 	if d.built != "" {
 		req.Header.Set("X-Screeno-Built", d.built)
+	}
+	if d.free != "" {
+		req.Header.Set("X-Screeno-Free", d.free)
+	}
+	if d.total != "" {
+		req.Header.Set("X-Screeno-Total", d.total)
+	}
+	if d.images != "" {
+		req.Header.Set("X-Screeno-Images", d.images)
+	}
+	if d.videos != "" {
+		req.Header.Set("X-Screeno-Videos", d.videos)
 	}
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -1469,6 +1489,44 @@ func assertBlack(t *testing.T, img image.Image, x, y int) {
 func colorAt(img image.Image, x, y int) color.RGBA {
 	r, g, b, a := img.At(x, y).RGBA()
 	return color.RGBA{R: uint8(r >> 8), G: uint8(g >> 8), B: uint8(b >> 8), A: uint8(a >> 8)}
+}
+
+func TestSyncKeepsCardUse(t *testing.T) {
+	t.Parallel()
+	ts := start(t)
+	user := newUser(t, ts.URL)
+	user.json(http.MethodPost, "/v1/accounts", map[string]string{
+		"email": "karte@example.de", "password": "geheimnis-1", "name": "Karte",
+	}, nil, http.StatusCreated)
+	dev := pairDevice(t, ts, user)
+	before := findDevice(t, listDevices(t, user), dev.id)
+	if before.DiskFree != nil || before.ImageCount != nil {
+		t.Fatalf("vorher %+v", before)
+	}
+
+	dev.free = "abc"
+	dev.total = "-4"
+	dev.images = "2"
+	dev.videos = "1"
+	dev.json(http.MethodGet, "/v1/sync", nil, &struct{}{}, http.StatusOK)
+	mid := findDevice(t, listDevices(t, user), dev.id)
+	if mid.DiskFree != nil || mid.DiskTotal != nil || !sameCount(mid.ImageCount, 2) || !sameCount(mid.VideoCount, 1) {
+		t.Fatalf("nach muell %+v", mid)
+	}
+
+	dev.free = "100"
+	dev.total = "200"
+	dev.images = ""
+	dev.videos = ""
+	dev.json(http.MethodGet, "/v1/sync", nil, &struct{}{}, http.StatusOK)
+	after := findDevice(t, listDevices(t, user), dev.id)
+	if !sameCount(after.DiskFree, 100) || !sameCount(after.DiskTotal, 200) || !sameCount(after.ImageCount, 2) || !sameCount(after.VideoCount, 1) {
+		t.Fatalf("bleibt %+v", after)
+	}
+}
+
+func sameCount(got *int64, want int64) bool {
+	return got != nil && *got == want
 }
 
 func mustJSON(t *testing.T, v any) []byte {

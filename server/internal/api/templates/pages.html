@@ -718,6 +718,18 @@
         <article class="device">
           <h3{{if not .Name}} class="muted"{{end}}>{{if .Name}}{{.Name}}{{else}}Ohne Namen{{end}}</h3>
           <p class="muted meta">Kennung <code>{{.ID}}</code> · {{if .Group}}{{.Group}}{{else}}—{{end}} · {{.Size}} · {{.Orientation}} · {{.Version}} · {{.Seen}}</p>
+          {{if .Storage}}<p class="muted">{{.Storage}}</p>{{end}}
+          {{if .UpdateTo}}
+          <p class="muted">Stand {{.UpdateTo}} ist veröffentlicht. {{if .UpdateReady}}Das Gerät holt ihn beim nächsten Kontakt.{{else}}Das Gerät holt ihn in der Nacht.{{end}}</p>
+          {{if not .UpdateReady}}
+          <form method="post" action="{{$.DeviceAction}}">
+            {{template "csrf" $}}
+            <input type="hidden" name="op" value="update">
+            <input type="hidden" name="device_id" value="{{.ID}}">
+            <button type="submit">Jetzt aktualisieren</button>
+          </form>
+          {{end}}
+          {{end}}
           <form method="post" action="{{$.DeviceAction}}" class="inline">
             {{template "csrf" $}}
             <input type="hidden" name="op" value="name">

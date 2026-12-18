@@ -95,6 +95,9 @@ type deviceRow struct {
 	Size        string
 	Version     string
 	Seen        string
+	Storage     string
+	UpdateTo    string
+	UpdateReady bool
 	Names       []nameChoice
 }
 
@@ -459,6 +462,17 @@ func (s *Server) saveDevice(w http.ResponseWriter, r *http.Request, owner store.
 		}
 		_, err = s.store.AdoptDevice(r.Context(), owner.ID, deviceID, fromID)
 		hintKey = "uebernommen"
+	case "update":
+		status, msg, err := s.releaseUpdate(r, owner.ID, deviceID)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		if status != 0 {
+			s.showDevices(w, r, owner, "", msg, "", status, nil)
+			return
+		}
+		hintKey = "update"
 	default:
 		s.showDevices(w, r, owner, "", "Ungültige Eingabe", "", http.StatusBadRequest, nil)
 		return
@@ -662,6 +676,7 @@ func (s *Server) deviceRows(r *http.Request, accountID string) ([]deviceRow, err
 				choices = append(choices, choice)
 			}
 		}
+		target, ready := s.pendingUpdate(dev)
 		out = append(out, deviceRow{
 			ID:          dev.ID,
 			Name:        dev.Name,
@@ -670,6 +685,9 @@ func (s *Server) deviceRows(r *http.Request, accountID string) ([]deviceRow, err
 			Size:        screenLabel(dev),
 			Version:     softwareLabel(dev),
 			Seen:        s.seenLabel(dev.LastSeen),
+			Storage:     storageLabel(dev),
+			UpdateTo:    target,
+			UpdateReady: ready,
 			Names:       choices,
 		})
 	}
@@ -700,6 +718,43 @@ func softwareLabel(dev store.Device) string {
 	default:
 		return label
 	}
+}
+
+func storageLabel(dev store.Device) string {
+	var parts []string
+	if dev.DiskFree != nil && dev.DiskTotal != nil && *dev.DiskTotal > 0 {
+		parts = append(parts, byteLabel(*dev.DiskFree)+" von "+byteLabel(*dev.DiskTotal)+" frei")
+	} else if dev.DiskFree != nil {
+		parts = append(parts, byteLabel(*dev.DiskFree)+" frei")
+	}
+	if dev.ImageCount != nil {
+		parts = append(parts, countLabel(*dev.ImageCount, "Bild", "Bilder"))
+	}
+	if dev.VideoCount != nil {
+		parts = append(parts, countLabel(*dev.VideoCount, "Video", "Videos"))
+	}
+	return strings.Join(parts, " · ")
+}
+
+func byteLabel(n int64) string {
+	if n < 0 {
+		n = 0
+	}
+	const mb = 1024 * 1024
+	const gb = 1024 * mb
+	if n < gb {
+		return strconv.FormatInt((n+mb/2)/mb, 10) + " MB"
+	}
+	tenths := (n*10 + gb/2) / gb
+	return strconv.FormatInt(tenths/10, 10) + "," + strconv.FormatInt(tenths%10, 10) + " GB"
+}
+
+func countLabel(n int64, one, many string) string {
+	word := many
+	if n == 1 {
+		word = one
+	}
+	return strconv.FormatInt(n, 10) + " " + word
 }
 
 func builtLabel(raw string) string {
@@ -847,6 +902,8 @@ func hint(r *http.Request) string {
 		return "Gerät ist entfernt."
 	case "uebernommen":
 		return "Der Pi trägt jetzt den bisherigen Namen. Der alte Pi ist entfernt."
+	case "update":
+		return "Das Gerät holt den Stand beim nächsten Kontakt."
 	case "werbung":
 		return "Gewerbe und Werbung sind gespeichert."
 	case "bild":
