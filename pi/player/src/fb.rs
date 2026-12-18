@@ -45,7 +45,25 @@ mod linux {
         }
         // Die Konsole schreibt sonst danach einen leeren Schirm über den Code.
         claim_console();
-        let mut show = Show::new(primary.width, primary.height);
+        let pixels = if primary.is_rgb565() {
+            crate::film::Pixels::Rgb565
+        } else {
+            crate::film::Pixels::Bgr0
+        };
+        let screen_w = primary.width;
+        let screen_h = primary.height;
+        let mut show = Show::with_pixels(screen_w, screen_h, pixels);
+        let mut plane = match crate::plane::Plane::open() {
+            Ok(plane) => {
+                eprintln!("ausgabe ebene");
+                show.use_plane_scale();
+                Some(plane)
+            }
+            Err(err) => {
+                eprintln!("ebene: {err}");
+                None
+            }
+        };
         let mut generation = u64::MAX;
         let mut painted = Instant::now() - Duration::from_secs(2);
         let mut pulse = crate::alive::Pulse::new(data);
@@ -54,7 +72,20 @@ mod linux {
             show.update(data, Instant::now());
             let due = painted.elapsed() >= Duration::from_secs(1);
             if show.generation() != generation || due {
-                present_all(&mut screens, show.frame())?;
+                let fit = show.video_fit();
+                if let Some((width, height, raw)) = show.video_bgr0() {
+                    let on_plane = plane.as_mut().is_some_and(|plane| {
+                        plane.present(width, height, raw, fit, screen_w, screen_h)
+                    });
+                    if !on_plane && width == screen_w && height == screen_h {
+                        present_bgr0_all(&mut screens, width, height, raw)?;
+                    }
+                } else {
+                    if let Some(plane) = plane.as_mut() {
+                        plane.hide();
+                    }
+                    present_all(&mut screens, show.frame())?;
+                }
                 generation = show.generation();
                 painted = Instant::now();
             }
@@ -98,6 +129,28 @@ mod linux {
             }
         }
         found
+    }
+
+    fn present_bgr0_all(
+        screens: &mut [Fb],
+        width: u32,
+        height: u32,
+        raw: &[u8],
+    ) -> Result<(), String> {
+        let mut primary = None;
+        for (index, screen) in screens.iter_mut().enumerate() {
+            if let Err(err) = screen.present_bgr0(width, height, raw) {
+                if index == 0 {
+                    primary = Some(err);
+                } else {
+                    eprintln!("framebuffer: {err}");
+                }
+            }
+        }
+        match primary {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
     }
 
     fn present_all(screens: &mut [Fb], frame: &Rgba) -> Result<(), String> {
@@ -205,6 +258,99 @@ mod linux {
                     length: blue.1,
                 },
             })
+        }
+
+        /// `bgr0` ist die Bytefolge Blau, Grün, Rot, unbenutzt. Passt das zum
+        /// Puffer und zur Größe, ist das Abspielen eine Kopie.
+        fn present_bgr0(&mut self, src_w: u32, src_h: u32, bgr0: &[u8]) -> Result<(), String> {
+            let pixels = (src_w as usize).saturating_mul(src_h as usize);
+            let src_bytes = pixels.saturating_mul(4);
+            let need = if self.is_rgb565() {
+                pixels.saturating_mul(2)
+            } else {
+                src_bytes
+            };
+            if src_w == 0 || src_h == 0 || bgr0.len() < need {
+                return Err("Videobild passt nicht zum Bildschirm".into());
+            }
+            if src_w == self.width && src_h == self.height && self.is_rgb565() {
+                let rgb565_bytes = (src_w as usize).saturating_mul(src_h as usize).saturating_mul(2);
+                if bgr0.len() >= rgb565_bytes {
+                    return self.blit_packed(&bgr0[..rgb565_bytes], 2);
+                }
+            }
+            if src_w == self.width && src_h == self.height && self.is_bgrx() {
+                return self.blit_packed(&bgr0[..src_bytes], 4);
+            }
+            let bytes_per_pixel = (self.bits / 8) as usize;
+            let mut row = vec![0u8; self.width as usize * bytes_per_pixel];
+            for y in 0..self.height {
+                for x in 0..self.width {
+                    let sx = ((u64::from(x) * u64::from(src_w)) / u64::from(self.width)) as u32;
+                    let sy = ((u64::from(y) * u64::from(src_h)) / u64::from(self.height)) as u32;
+                    let sx = sx.min(src_w - 1);
+                    let sy = sy.min(src_h - 1);
+                    let i = ((sy * src_w + sx) * 4) as usize;
+                    let pixel = [bgr0[i + 2], bgr0[i + 1], bgr0[i], 255];
+                    let packed = pack(pixel, self.red, self.green, self.blue);
+                    let at = x as usize * bytes_per_pixel;
+                    if bytes_per_pixel == 2 {
+                        row[at..at + 2].copy_from_slice(&(packed as u16).to_ne_bytes());
+                    } else {
+                        row[at..at + 4].copy_from_slice(&packed.to_ne_bytes());
+                    }
+                }
+                let offset = u64::from(y + self.yoffset) * u64::from(self.line_length)
+                    + u64::from(self.xoffset) * bytes_per_pixel as u64;
+                self.file
+                    .write_at(&row, offset)
+                    .map_err(|err| format!("Framebuffer: {err}"))?;
+            }
+            let _ = self.file.flush();
+            self.pan();
+            Ok(())
+        }
+
+        fn blit_packed(&mut self, raw: &[u8], bpp: usize) -> Result<(), String> {
+            let row_bytes = self.width as usize * bpp;
+            if self.xoffset == 0 && self.line_length as usize == row_bytes {
+                let start = u64::from(self.yoffset) * u64::from(self.line_length);
+                self.file
+                    .write_at(raw, start)
+                    .map_err(|err| format!("Framebuffer: {err}"))?;
+            } else {
+                for y in 0..self.height as usize {
+                    let row = &raw[y * row_bytes..(y + 1) * row_bytes];
+                    let offset = u64::from(y as u32 + self.yoffset) * u64::from(self.line_length)
+                        + u64::from(self.xoffset) * bpp as u64;
+                    self.file
+                        .write_at(row, offset)
+                        .map_err(|err| format!("Framebuffer: {err}"))?;
+                }
+            }
+            let _ = self.file.flush();
+            self.pan();
+            Ok(())
+        }
+
+        fn is_rgb565(&self) -> bool {
+            self.bits == 16
+                && self.red.offset == 11
+                && self.red.length == 5
+                && self.green.offset == 5
+                && self.green.length == 6
+                && self.blue.offset == 0
+                && self.blue.length == 5
+        }
+
+        fn is_bgrx(&self) -> bool {
+            self.bits == 32
+                && self.blue.offset == 0
+                && self.blue.length == 8
+                && self.green.offset == 8
+                && self.green.length == 8
+                && self.red.offset == 16
+                && self.red.length == 8
         }
 
         fn present(&mut self, frame: &Rgba) -> Result<(), String> {

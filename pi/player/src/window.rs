@@ -42,7 +42,11 @@ pub fn run(data: &Path, fullscreen: bool) -> Result<(), String> {
         pulse.tick();
         show.update(data, Instant::now());
         if show.generation() != generation {
-            packed = pack_xrgb(show.frame(), width as u32, height as u32);
+            if let Some((_, _, raw)) = show.video_bgr0() {
+                copy_bgr0(&mut packed, raw, (width * height) as usize);
+            } else {
+                packed = pack_xrgb(show.frame(), width as u32, height as u32);
+            }
             generation = show.generation();
         }
         if window.update_with_buffer(&packed, width, height).is_err() {
@@ -51,4 +55,16 @@ pub fn run(data: &Path, fullscreen: bool) -> Result<(), String> {
         thread::sleep(show.pace());
     }
     Ok(())
+}
+
+/// `bgr0` liegt im Speicher schon als das 0RGB, das das Fenster erwartet.
+fn copy_bgr0(packed: &mut Vec<u32>, raw: &[u8], pixels: usize) {
+    packed.resize(pixels, 0);
+    let bytes = pixels.saturating_mul(4).min(raw.len());
+    let dst =
+        unsafe { std::slice::from_raw_parts_mut(packed.as_mut_ptr() as *mut u8, packed.len() * 4) };
+    dst[..bytes].copy_from_slice(&raw[..bytes]);
+    if bytes < dst.len() {
+        dst[bytes..].fill(0);
+    }
 }

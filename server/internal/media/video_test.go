@@ -32,6 +32,24 @@ func TestParseProbe(t *testing.T) {
 	}
 }
 
+func TestFitPlayback(t *testing.T) {
+	if w, h := fitPlayback(1920, 1080); w != 1920 || h != 1080 {
+		t.Fatalf("1080p %d×%d", w, h)
+	}
+	if w, h := fitPlayback(1280, 720); w != 1280 || h != 720 {
+		t.Fatalf("720p %d×%d", w, h)
+	}
+	if w, h := fitPlayback(3440, 1440); w != 1920 || h != 804 {
+		t.Fatalf("ultrawide %d×%d", w, h)
+	}
+	if w, h := fitPlayback(1440, 3440); w != 804 || h != 1920 {
+		t.Fatalf("portrait %d×%d", w, h)
+	}
+	if w, h := fitPlayback(1919, 1080); w != 1918 || h != 1080 {
+		t.Fatalf("ungerade %d×%d", w, h)
+	}
+}
+
 func TestIsMP4AndEven(t *testing.T) {
 	if IsMP4([]byte("not a video")) || !IsMP4([]byte{0, 0, 0, 24, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'}) {
 		t.Fatal("ftyp")

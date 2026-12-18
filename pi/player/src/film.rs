@@ -1,5 +1,8 @@
 //! Stummes MP4. Der Pi 4 decodiert eine Fassung bis 1920×1080 in der Hardware,
-//! hochkant und der Pi 5 laufen über den Prozessor. ffmpeg liefert die Bilder.
+//! hochkant und der Pi 5 laufen über den Prozessor.
+//!
+//! ffmpeg dreht und liefert die Bytes des Ziels. Breite 0 lässt die Datei
+//! in ihrer Größe, damit die Anzeige des Pi sie selbst vergrößern kann.
 
 use std::io::Read;
 use std::path::Path;
@@ -8,11 +11,46 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use screeno_device::Rgba;
+use screeno_device::Fit;
+
+/// Bytes eines Bildes. `Bgr0` ist das 32-Bit-Fenster, `Rgb565` der 16-Bit-Puffer des Pi.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Pixels {
+    Bgr0,
+    Rgb565,
+}
+
+impl Pixels {
+    fn ffmpeg(self) -> &'static str {
+        match self {
+            Pixels::Bgr0 => "bgr0",
+            Pixels::Rgb565 => "rgb565le",
+        }
+    }
+
+    pub fn bytes(self) -> usize {
+        match self {
+            Pixels::Bgr0 => 4,
+            Pixels::Rgb565 => 2,
+        }
+    }
+}
+
+/// Zielbild. Breite 0 lässt die Datei in ihrer eigenen Größe.
+#[derive(Clone, Copy)]
+pub struct Target {
+    pub width: u32,
+    pub height: u32,
+    pub rotation: i32,
+    pub fit: Fit,
+    pub pixels: Pixels,
+}
 
 struct Slot {
     index: u64,
-    image: Rgba,
+    bytes: Vec<u8>,
+    width: u32,
+    height: u32,
     ended: bool,
     failed: bool,
     hardware: bool,
@@ -36,10 +74,12 @@ pub fn fits_pi4_decoder(width: u32, height: u32) -> bool {
 impl Film {
     /// `start` kehrt sofort zurück. Der Decoder läuft im Hintergrund,
     /// damit der Player nicht auf dem letzten Bild stehen bleibt.
-    pub fn start(path: &Path, offset_ms: u64) -> Self {
+    pub fn start(path: &Path, offset_ms: u64, target: Target) -> Self {
         let slot = Arc::new(Mutex::new(Slot {
             index: 0,
-            image: Rgba::black(2, 2),
+            bytes: Vec::new(),
+            width: 0,
+            height: 0,
             ended: false,
             failed: false,
             hardware: false,
@@ -52,7 +92,14 @@ impl Film {
         let child_thread = Arc::clone(&child);
         let path = path.to_path_buf();
         let thread = thread::spawn(move || {
-            play_file(&path, offset_ms, &slot_thread, &stop_thread, &child_thread);
+            play_file(
+                &path,
+                offset_ms,
+                target,
+                &slot_thread,
+                &stop_thread,
+                &child_thread,
+            );
         });
         Self {
             slot,
@@ -65,8 +112,8 @@ impl Film {
         }
     }
 
-    pub fn open(path: &Path, offset_ms: u64) -> Result<Self, String> {
-        let mut film = Self::start(path, offset_ms);
+    pub fn open(path: &Path, offset_ms: u64, target: Target) -> Result<Self, String> {
+        let mut film = Self::start(path, offset_ms, target);
         if film.wait_frame(Duration::from_secs(5)) {
             film.note_seen();
             return Ok(film);
@@ -96,23 +143,26 @@ impl Film {
         }
     }
 
-    pub fn frame(&self) -> Option<Rgba> {
+    pub fn frame(&self) -> Option<Vec<u8>> {
         let slot = self.slot.lock().ok()?;
-        if slot.index == 0 {
+        if slot.index == 0 || slot.bytes.is_empty() {
             None
         } else {
-            Some(slot.image.clone())
+            Some(slot.bytes.clone())
         }
     }
 
     /// Das nächste Bild, wenn der Decoder seit dem letzten Abruf weiter ist.
-    pub fn take_new(&mut self) -> Option<Rgba> {
-        let slot = self.slot.lock().ok()?;
-        if slot.index == 0 || slot.index == self.seen {
+    /// Die Bytes sind `bgr0` in der Zielgröße.
+    pub fn take_new(&mut self) -> Option<(Vec<u8>, u32, u32)> {
+        let mut slot = self.slot.lock().ok()?;
+        if slot.index == 0 || slot.index == self.seen || slot.bytes.is_empty() {
             return None;
         }
         self.seen = slot.index;
-        Some(slot.image.clone())
+        let width = slot.width;
+        let height = slot.height;
+        Some((std::mem::take(&mut slot.bytes), width, height))
     }
 
     pub fn failed(&self) -> bool {
@@ -178,6 +228,7 @@ struct Info {
 fn play_file(
     path: &Path,
     offset_ms: u64,
+    target: Target,
     slot: &Mutex<Slot>,
     stop: &std::sync::atomic::AtomicBool,
     child_slot: &Mutex<Option<Child>>,
@@ -189,7 +240,10 @@ fn play_file(
             return;
         }
     };
-    let mut hardware = fits_pi4_decoder(info.width, info.height) && h264_hardware();
+    // Der Hardware-Decoder ist nur schnell, solange das Bild ohne Skalierung
+    // in den Puffer passt. Zusammen mit der Farbumwandlung auf diesem
+    // Bildschirm wird er deutlich langsamer als der Prozessor.
+    let mut hardware = wants_hardware(&info, target) && h264_hardware();
     loop {
         if stop.load(std::sync::atomic::Ordering::Relaxed) {
             return;
@@ -197,7 +251,15 @@ fn play_file(
         if let Ok(mut slot) = slot.lock() {
             slot.hardware = hardware;
         }
-        let mut child = match command(path, offset_ms, hardware).spawn() {
+        let graph = filter_graph(info.width, info.height, target);
+        let (out_w, out_h) = output_size(&info, target);
+        if let Ok(mut slot) = slot.lock() {
+            slot.width = out_w;
+            slot.height = out_h;
+        }
+        let mut child = match command(path, offset_ms, hardware, &graph, target.pixels.ffmpeg())
+            .spawn()
+        {
             Ok(child) => child,
             Err(err) => {
                 fail(slot, format!("ffmpeg: {err}"));
@@ -215,7 +277,12 @@ fn play_file(
         if let Ok(mut guard) = child_slot.lock() {
             *guard = Some(child);
         }
-        let nbytes = info.width as usize * info.height as usize * 4;
+        let nbytes = out_w as usize * out_h as usize * target.pixels.bytes();
+        if nbytes == 0 {
+            fail(slot, "Video lässt sich nicht lesen".into());
+            return;
+        }
+        widen_pipe(&stdout, nbytes);
         let mut buf = vec![0u8; nbytes];
         let mut index = 0u64;
         let started = Instant::now();
@@ -246,24 +313,28 @@ fn play_file(
                 stop_child(child_slot);
                 return;
             }
-            let image = rgba(&buf, info.width, info.height);
             index += 1;
             if let Ok(mut slot) = slot.lock() {
-                slot.image = image;
+                std::mem::swap(&mut slot.bytes, &mut buf);
                 slot.index = index;
                 slot.hardware = false;
+            }
+            if buf.len() != nbytes {
+                buf.resize(nbytes, 0);
             }
         }
     }
 }
 
-fn command(path: &Path, offset_ms: u64, hardware: bool) -> Command {
+fn command(path: &Path, offset_ms: u64, hardware: bool, graph: &str, pix_fmt: &str) -> Command {
     let mut cmd = Command::new("ffmpeg");
     hide_window(&mut cmd);
     cmd.arg("-hide_banner")
         .arg("-loglevel")
         .arg("error")
-        .arg("-nostdin");
+        .arg("-nostdin")
+        .arg("-threads")
+        .arg("0");
     if offset_ms > 0 {
         cmd.arg("-ss")
             .arg(format!("{:.3}", offset_ms as f64 / 1000.0));
@@ -274,16 +345,85 @@ fn command(path: &Path, offset_ms: u64, hardware: bool) -> Command {
     cmd.arg("-i")
         .arg(path)
         .arg("-an")
+        .arg("-vf")
+        .arg(graph)
         .arg("-f")
         .arg("rawvideo")
         .arg("-pix_fmt")
-        .arg("rgba")
+        .arg(pix_fmt)
         .arg("pipe:1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     cmd
 }
+
+fn wants_hardware(info: &Info, target: Target) -> bool {
+    let native = target.width == 0
+        || (target.width == info.width
+            && target.height == info.height
+            && target.rotation == 0
+            && target.fit == Fit::Exact);
+    native && target.pixels == Pixels::Bgr0 && fits_pi4_decoder(info.width, info.height)
+}
+
+fn output_size(info: &Info, target: Target) -> (u32, u32) {
+    if target.width == 0 || target.height == 0 {
+        (info.width, info.height)
+    } else {
+        (target.width.max(1), target.height.max(1))
+    }
+}
+
+/// Skaliert und dreht in ffmpeg. Das Ergebnis hat die Bildschirmgröße,
+/// außer das Ziel lässt die Dateigröße zu.
+fn filter_graph(src_w: u32, src_h: u32, target: Target) -> String {
+    let pix = target.pixels.ffmpeg();
+    if target.width == 0 || target.height == 0 {
+        return format!("format={pix}");
+    }
+    let rotation = match target.rotation {
+        90 => 90,
+        270 => 270,
+        _ => 0,
+    };
+    let (vw, vh) = if rotation == 0 {
+        (target.width, target.height)
+    } else {
+        (target.height, target.width)
+    };
+    let mut parts = Vec::new();
+    let same = src_w == vw && src_h == vh && target.fit == Fit::Exact;
+    if !same {
+        if target.fit == Fit::Contain {
+            parts.push(format!(
+                "scale={vw}:{vh}:force_original_aspect_ratio=decrease:flags=fast_bilinear"
+            ));
+            parts.push(format!("pad={vw}:{vh}:(ow-iw)/2:(oh-ih)/2:black"));
+        } else {
+            parts.push(format!("scale={vw}:{vh}:flags=fast_bilinear"));
+        }
+        parts.push("setsar=1".into());
+    }
+    match rotation {
+        90 => parts.push("transpose=1".into()),
+        270 => parts.push("transpose=2".into()),
+        _ => {}
+    }
+    parts.push(format!("format={pix}"));
+    parts.join(",")
+}
+
+#[cfg(target_os = "linux")]
+fn widen_pipe(stdout: &impl std::os::fd::AsRawFd, frame_bytes: usize) {
+    // Die Voreinstellung fasst nur einen Bruchteil eines Bildes. Der Decoder
+    // blockiert dann, während der Player auf den nächsten Takt wartet.
+    let want = (frame_bytes.saturating_mul(2)).clamp(1 << 20, 8 << 20);
+    let _ = unsafe { libc::fcntl(stdout.as_raw_fd(), libc::F_SETPIPE_SZ, want as libc::c_int) };
+}
+
+#[cfg(not(target_os = "linux"))]
+fn widen_pipe(_stdout: &impl Read, _frame_bytes: usize) {}
 
 fn probe(path: &Path) -> Result<Info, String> {
     let mut cmd = Command::new("ffprobe");
@@ -381,16 +521,6 @@ fn h264_hardware() -> bool {
     })
 }
 
-fn rgba(buf: &[u8], width: u32, height: u32) -> Rgba {
-    let mut image = Rgba::black(width, height);
-    let n = image.px.len().min(buf.len());
-    image.px[..n].copy_from_slice(&buf[..n]);
-    for pixel in image.px.chunks_exact_mut(4) {
-        pixel[3] = 255;
-    }
-    image
-}
-
 fn read_exact(input: &mut impl Read, buf: &mut [u8]) -> Result<(), ()> {
     let mut filled = 0;
     while filled < buf.len() {
@@ -446,12 +576,86 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hardware_only_when_the_frame_already_matches_the_screen() {
+        let info = Info {
+            width: 1920,
+            height: 804,
+            frame: Duration::from_millis(33),
+        };
+        let screen = Target {
+            width: 3440,
+            height: 1440,
+            rotation: 0,
+            fit: Fit::Exact,
+            pixels: Pixels::Rgb565,
+        };
+        assert!(!wants_hardware(&info, screen));
+        let same = Target {
+            width: 1920,
+            height: 1080,
+            rotation: 0,
+            fit: Fit::Exact,
+            pixels: Pixels::Bgr0,
+        };
+        assert!(wants_hardware(
+            &Info {
+                width: 1920,
+                height: 1080,
+                ..info
+            },
+            same
+        ));
+    }
+
+    #[test]
     fn pi4_hardware_is_only_the_landscape_frame() {
         assert!(fits_pi4_decoder(1920, 1080));
         assert!(fits_pi4_decoder(1280, 720));
         assert!(!fits_pi4_decoder(1080, 1920));
         assert!(!fits_pi4_decoder(1920, 1088));
         assert!(!fits_pi4_decoder(0, 1080));
+    }
+
+    #[test]
+    fn filter_scales_onto_the_screen_and_turns() {
+        let exact = Target {
+            width: 1280,
+            height: 720,
+            rotation: 0,
+            fit: Fit::Exact,
+            pixels: Pixels::Bgr0,
+        };
+        assert_eq!(
+            filter_graph(64, 64, exact),
+            "scale=1280:720:flags=fast_bilinear,setsar=1,format=bgr0"
+        );
+        assert_eq!(filter_graph(1280, 720, exact), "format=bgr0");
+        assert_eq!(
+            filter_graph(
+                64,
+                64,
+                Target {
+                    pixels: Pixels::Rgb565,
+                    ..exact
+                }
+            ),
+            "scale=1280:720:flags=fast_bilinear,setsar=1,format=rgb565le"
+        );
+        let turned = Target {
+            width: 1920,
+            height: 1080,
+            rotation: 90,
+            fit: Fit::Contain,
+            pixels: Pixels::Bgr0,
+        };
+        assert_eq!(
+            filter_graph(64, 64, turned),
+            "scale=1080:1920:force_original_aspect_ratio=decrease:flags=fast_bilinear,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black,setsar=1,transpose=1,format=bgr0"
+        );
+        assert_eq!(
+            filter_graph(1920, 1080, Target { rotation: 270, ..turned }),
+            "scale=1080:1920:force_original_aspect_ratio=decrease:flags=fast_bilinear,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black,setsar=1,transpose=2,format=bgr0"
+        );
     }
 
     #[test]
@@ -490,11 +694,24 @@ mod tests {
             .status()
             .unwrap();
         assert!(status.success());
-        let film = Film::open(&path, 0).unwrap();
+        let film = Film::open(
+            &path,
+            0,
+            Target {
+                width: 0,
+                height: 0,
+                rotation: 0,
+                fit: Fit::Exact,
+                pixels: Pixels::Bgr0,
+            },
+        )
+        .unwrap();
         let frame = film.frame().expect("frame");
-        assert_eq!(frame.width, 64);
-        assert!(frame.pixel(32, 32)[0] > 180);
-        assert!(frame.pixel(32, 32)[1] < 40);
+        assert_eq!(frame.len(), 64 * 64 * 4);
+        let pixel = &frame[32 * 64 * 4 + 32 * 4..];
+        assert!(pixel[2] > 180, "rot {}", pixel[2]);
+        assert!(pixel[0] < 40);
+        assert!(pixel[1] < 40);
         drop(film);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -11,7 +11,7 @@ use screeno_device::{
     Screen, Slide, PLAYBACK_FILE,
 };
 
-use crate::film::Film;
+use crate::film::{Film, Pixels, Target};
 
 pub struct Show {
     playback: Playback,
@@ -28,12 +28,16 @@ pub struct Show {
     broken: HashSet<String>,
     logged: HashSet<String>,
     playing: Option<Playing>,
+    video_bgr0: Option<Vec<u8>>,
+    video_size: (u32, u32),
+    video_fit: Fit,
+    /// Das Video bleibt in Dateigröße. Die Anzeige des Pi vergrößert es.
+    scale_on_plane: bool,
+    pixels: Pixels,
 }
 
 struct Playing {
     film: Film,
-    rotation: i32,
-    fit: Fit,
     rel: String,
 }
 
@@ -95,6 +99,10 @@ impl Paint {
 
 impl Show {
     pub fn new(width: u32, height: u32) -> Self {
+        Self::with_pixels(width, height, Pixels::Bgr0)
+    }
+
+    pub fn with_pixels(width: u32, height: u32, pixels: Pixels) -> Self {
         let width = width.max(1);
         let height = height.max(1);
         Self {
@@ -112,7 +120,23 @@ impl Show {
             broken: HashSet::new(),
             logged: HashSet::new(),
             playing: None,
+            video_bgr0: None,
+            video_size: (0, 0),
+            video_fit: Fit::Exact,
+            scale_on_plane: false,
+            pixels,
         }
+    }
+
+    /// Nur auf dem Pi, wenn eine Ebene die Vergrößerung übernimmt.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn use_plane_scale(&mut self) {
+        self.scale_on_plane = true;
+    }
+
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn video_fit(&self) -> Fit {
+        self.video_fit
     }
 
     pub fn update(&mut self, data: &Path, now: Instant) {
@@ -156,6 +180,27 @@ impl Show {
 
     pub fn frame(&self) -> &Rgba {
         &self.frame
+    }
+
+    #[cfg(test)]
+    fn shown(&self, x: u32, y: u32) -> [u8; 4] {
+        if let Some(raw) = &self.video_bgr0 {
+            if x < self.width && y < self.height {
+                let i = ((y * self.width + x) * 4) as usize;
+                if i + 3 < raw.len() {
+                    return [raw[i + 2], raw[i + 1], raw[i], 255];
+                }
+            }
+        }
+        self.frame.pixel(x, y)
+    }
+
+    /// Laufendes Video in der Größe, die der Decoder liefert. Bilder haben keins.
+    pub fn video_bgr0(&self) -> Option<(u32, u32, &[u8])> {
+        let (width, height) = self.video_size;
+        self.video_bgr0
+            .as_deref()
+            .map(|bytes| (width, height, bytes))
     }
 
     pub fn generation(&self) -> u64 {
@@ -377,15 +422,27 @@ impl Show {
             self.log(&rel, &format!("video {rel} bricht ab"));
             self.broken.insert(rel);
             self.playing = None;
+            self.video_bgr0 = None;
             self.key.clear();
             return;
         }
-        let Some(image) = playing.film.take_new() else {
+        let Some((bytes, width, height)) = playing.film.take_new() else {
             return;
         };
-        let rotation = playing.rotation;
-        let fit = playing.fit;
-        self.frame = place(self.width, self.height, rotation, fit, image);
+        let expect = (width as usize)
+            .saturating_mul(height as usize)
+            .saturating_mul(self.pixels.bytes());
+        if width == 0 || height == 0 || bytes.len() != expect {
+            let rel = playing.rel.clone();
+            self.log(&rel, &format!("video {rel} liefert ein unpassendes bild"));
+            self.broken.insert(rel);
+            self.playing = None;
+            self.video_bgr0 = None;
+            self.key.clear();
+            return;
+        }
+        self.video_size = (width, height);
+        self.video_bgr0 = Some(bytes);
         self.generation = self.generation.wrapping_add(1);
     }
 
@@ -393,14 +450,17 @@ impl Show {
         match paint {
             Paint::Wait => {
                 self.playing = None;
+                self.video_bgr0 = None;
                 Ok(Rgba::black(self.width, self.height))
             }
             Paint::Brand { rotation } => {
                 self.playing = None;
+                self.video_bgr0 = None;
                 Ok(compose_brand(self.width, self.height, *rotation))
             }
             Paint::Text { rotation, text } => {
                 self.playing = None;
+                self.video_bgr0 = None;
                 Ok(compose_text(self.width, self.height, *rotation, text))
             }
             Paint::Image {
@@ -411,6 +471,7 @@ impl Show {
                 ..
             } => {
                 self.playing = None;
+                self.video_bgr0 = None;
                 let bytes = fs::read(path).map_err(|_| rel.clone())?;
                 let image = decode_image(&bytes).map_err(|_| rel.clone())?;
                 Ok(compose_image(
@@ -430,18 +491,25 @@ impl Show {
                 ..
             } => {
                 self.playing = None;
-                let film = Film::start(path, offset.as_millis() as u64);
-                let frame = match film.frame() {
-                    Some(image) => place(self.width, self.height, *rotation, *fit, image),
-                    None => self.frame.clone(),
-                };
+                self.video_bgr0 = None;
+                self.video_fit = *fit;
+                let native = self.scale_on_plane && *rotation == 0;
+                let film = Film::start(
+                    path,
+                    offset.as_millis() as u64,
+                    Target {
+                        width: if native { 0 } else { self.width },
+                        height: if native { 0 } else { self.height },
+                        rotation: *rotation,
+                        fit: *fit,
+                        pixels: self.pixels,
+                    },
+                );
                 self.playing = Some(Playing {
                     film,
-                    rotation: *rotation,
-                    fit: *fit,
                     rel: rel.clone(),
                 });
-                Ok(frame)
+                Ok(self.frame.clone())
             }
         }
     }
@@ -478,13 +546,6 @@ impl Show {
             eprintln!("{message}");
         }
     }
-}
-
-fn place(width: u32, height: u32, rotation: i32, fit: Fit, image: Rgba) -> Rgba {
-    if rotation == 0 && fit == Fit::Exact && image.width == width && image.height == height {
-        return image;
-    }
-    compose_image(width, height, rotation, fit, &image)
 }
 
 fn logo(rotation: i32) -> Paint {
@@ -724,7 +785,7 @@ mod tests {
         let mut green = false;
         for _ in 0..40 {
             show.update(&dir, at);
-            let pixel = show.frame().pixel(400, 400);
+            let pixel = show.shown(400, 400);
             if pixel[1] > 180 && pixel[0] < 40 {
                 green = true;
                 break;

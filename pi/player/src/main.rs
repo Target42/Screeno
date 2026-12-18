@@ -7,6 +7,8 @@
 mod alive;
 mod fb;
 mod film;
+#[cfg(target_os = "linux")]
+mod plane;
 mod show;
 #[cfg(feature = "window")]
 mod window;

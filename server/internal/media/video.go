@@ -76,7 +76,7 @@ func ConvertVideo(ctx context.Context, data []byte, landW, landH, portW, portH i
 		return Result{}, ErrEdge
 	}
 
-	landW, landH = even(landW), even(landH)
+	landW, landH = fitPlayback(landW, landH)
 	landscape, err := render(ctx, dir, in, "landscape.mp4", landW, landH)
 	if err != nil {
 		return Result{}, err
@@ -97,7 +97,7 @@ func ConvertVideo(ctx context.Context, data []byte, landW, landH, portW, portH i
 		DurationMs:   ms,
 	}
 	if info.Height > info.Width {
-		portW, portH = even(portW), even(portH)
+		portW, portH = fitPlayback(portW, portH)
 		portrait, err := render(ctx, dir, in, "portrait.mp4", portW, portH)
 		if err != nil {
 			return Result{}, err
@@ -244,6 +244,38 @@ func durationMs(seconds float64) int {
 		return domain.MaxSpotSeconds * 1000
 	}
 	return ms
+}
+
+// fitPlayback hält die Fassung im Bereich, den der Player flüssig abspielt.
+// Quer bis 1920×1080, das decodiert der Pi 4 in Hardware. Hochkant bis
+// 1080×1920, das läuft über den Prozessor. Das Seitenverhältnis bleibt,
+// der Player vergrößert auf den Bildschirm. H.264 4:2:0 braucht gerade Kanten.
+func fitPlayback(w, h int) (int, int) {
+	maxW, maxH := 1920, 1080
+	if h > w {
+		maxW, maxH = 1080, 1920
+	}
+	if w < 2 {
+		w = 2
+	}
+	if h < 2 {
+		h = 2
+	}
+	if w <= maxW && h <= maxH {
+		return even(w), even(h)
+	}
+	nw, nh := maxW, (h*maxW+w/2)/w
+	if nh > maxH || nw > maxW {
+		nh = maxH
+		nw = (w*maxH + h/2) / h
+	}
+	if nw > maxW {
+		nw = maxW
+	}
+	if nh > maxH {
+		nh = maxH
+	}
+	return even(nw), even(nh)
 }
 
 func even(n int) int {
