@@ -257,17 +257,6 @@ fetch_base() {
 # bleiben für den laufenden Stand.
 install_boot_logo() {
   local theme=$SYS/usr/share/plymouth/themes/screeno
-  install -d -m 0755 "$theme" "$SYS/etc/plymouth" "$SYS/etc/initramfs-tools"
-  install -m 0644 "$ROOT/image/plymouth/screeno.plymouth" "$theme/screeno.plymouth"
-  install -m 0644 "$ROOT/image/plymouth/screeno.script" "$theme/screeno.script"
-  install -m 0644 "$ROOT/brand/logo.png" "$theme/logo.png"
-  ln -sfn screeno/screeno.plymouth "$SYS/usr/share/plymouth/themes/default.plymouth"
-  cat > "$SYS/etc/plymouth/plymouthd.conf" <<'EOF'
-[Daemon]
-Theme=screeno
-ShowDelay=0
-DeviceTimeout=8
-EOF
   mount --bind "$BOOT" "$SYS/boot/firmware"
   mounts+=("$SYS/boot/firmware")
   mount -t proc proc "$SYS/proc"
@@ -286,7 +275,13 @@ EOF
     mount --bind /etc/resolv.conf "$SYS/etc/resolv.conf"
     mounts+=("$SYS/etc/resolv.conf")
     chroot "$SYS" apt-get update
-    chroot "$SYS" apt-get install -y --no-install-recommends plymouth
+    # plymouthd.conf legt erst das Paket an. Eine eigene Datei davor lässt
+    # dpkg nach einer Antwort fragen, und der Bau hat keine.
+    chroot "$SYS" env DEBIAN_FRONTEND=noninteractive \
+      apt-get install -y --no-install-recommends \
+      -o Dpkg::Options::=--force-confdef \
+      -o Dpkg::Options::=--force-confold \
+      plymouth
     umount "$SYS/etc/resolv.conf"
     rm -f "$SYS/etc/resolv.conf"
     ln -sfn /run/NetworkManager/resolv.conf "$SYS/etc/resolv.conf"
@@ -297,6 +292,17 @@ EOF
     done
     mounts=("${kept[@]+"${kept[@]}"}")
   fi
+  install -d -m 0755 "$theme" "$SYS/etc/plymouth" "$SYS/etc/initramfs-tools"
+  install -m 0644 "$ROOT/image/plymouth/screeno.plymouth" "$theme/screeno.plymouth"
+  install -m 0644 "$ROOT/image/plymouth/screeno.script" "$theme/screeno.script"
+  install -m 0644 "$ROOT/brand/logo.png" "$theme/logo.png"
+  ln -sfn screeno/screeno.plymouth "$SYS/usr/share/plymouth/themes/default.plymouth"
+  cat > "$SYS/etc/plymouth/plymouthd.conf" <<'EOF'
+[Daemon]
+Theme=screeno
+ShowDelay=0
+DeviceTimeout=8
+EOF
   local mod
   touch "$SYS/etc/initramfs-tools/modules"
   for mod in vc4 v3d; do
