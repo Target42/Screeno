@@ -428,8 +428,12 @@ assemble_stick() {
   rm -rf "$stick"
   mkdir -p "$OUT"
   cp -a "$TREE"/. "$stick/"
+  if [ ! -f "$stick/apks/.boot_repository" ]; then
+    echo "Alpine-Paketquelle fehlt nach dem Kopieren: $stick/apks/.boot_repository" >&2
+    exit 1
+  fi
   echo "Fertig: $stick"
-  ls -lh "$stick"
+  ls -lhA "$stick"
 }
 
 bash "$ROOT/image/stick/decide.sh" --test

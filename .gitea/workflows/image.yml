@@ -72,12 +72,33 @@ jobs:
           fi
           bash image/stick.sh "${boards[@]}"
 
+      - name: Stickmarker prüfen
+        run: |
+          set -euo pipefail
+          found=0
+          for dir in image/out/stick-*; do
+            [ -d "$dir" ] || continue
+            found=1
+            if [ ! -f "$dir/apks/.boot_repository" ]; then
+              echo "Alpine-Paketquelle fehlt: $dir/apks/.boot_repository" >&2
+              exit 1
+            fi
+            echo "ok $dir/apks/.boot_repository"
+          done
+          if [ "$found" -eq 0 ]; then
+            echo "Kein Stick unter image/out" >&2
+            exit 1
+          fi
+
       - name: Dateien ablegen
         # Gitea 1.26 schließt den Block-Upload von v4 bei großen Dateien
         # mit "Error list chunks" ab. v3 überträgt die Dateien am Stück.
+        # Ab v3.2 lässt upload-artifact Dateien weg, deren Name mit einem
+        # Punkt beginnt. Alpine braucht apks/.boot_repository auf dem Stick.
         uses: actions/upload-artifact@v3
         with:
           name: screeno-image
           path: image/out/
           retention-days: 30
           if-no-files-found: error
+          include-hidden-files: true
