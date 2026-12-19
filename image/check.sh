@@ -168,7 +168,9 @@ file "$A/usr/bin/screeno-player" | grep -q 'ARM aarch64' || fail "Player ist nic
 grep -q 'Laufwerkskennung wiederhergestellt' "$A/usr/lib/screeno/data.sh" \
   || fail "data.sh hält die Laufwerkskennung nicht fest"
 [ -x "$A/usr/sbin/parted" ] || fail "parted fehlt"
-[ -x "$A/usr/sbin/partx" ] || [ -x "$A/sbin/partx" ] || fail "partx fehlt"
+if [ ! -x "$A/usr/bin/partx" ] && [ ! -x "$A/usr/sbin/partx" ] && [ ! -x "$A/sbin/partx" ]; then
+  fail "partx fehlt"
+fi
 [ "$(readlink "$A/etc/NetworkManager/system-connections")" = /var/lib/screeno/nm ] \
   || fail "WLAN-Verbindungen liegen nicht auf der Datenpartition"
 grep -q '^address=/#/10.42.0.1$' "$A/etc/NetworkManager/dnsmasq-shared.d/screeno.conf" \
