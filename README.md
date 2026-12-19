@@ -49,10 +49,10 @@ Tests laufen in `pi/` mit `cargo test`.
 Kartendatei, Update-Paket und USB-Stick entstehen auf Linux mit demselben Ablauf wie im Image-Workflow. Das Skript holt Root, Loop-Geräte und den Kreuzcompiler für aarch64 selbst.
 
 ```
-SCREENO_SERVER=http://192.168.1.10:8090 bash scripts/build-image.sh
+SCREENO_SERVER=http://192.168.1.10:8090 bash scripts/build-image.sh pi4
 ```
 
-Ohne Argument entstehen Pi 4 und Pi 5. Ein Modell geht als Argument, `pi4` oder `pi5`. Die Ergebnisse liegen unter `image/out/`.
+Das Argument wählt das Modell: `pi4`, `pi5` oder beide hintereinander. Ohne Argument entstehen Pi 4 und Pi 5. Im Image-Workflow steht dieselbe Wahl im Feld `board`. Die Ergebnisse liegen unter `image/out/`.
 
 `SCREENO_SERVER` ist die Adresse, die der Pi aufruft. Der private Schlüssel der Signatur kommt aus `SCREENO_SIGNING_KEY`, aus `SCREENO_SIGNING_KEY_FILE` oder aus `/etc/screeno/signing.pem`. `SCREENO_DEBUG=1` schaltet SSH ein und legt die Startmeldungen auf HDMI. Der öffentliche Schlüssel steht dann in `SCREENO_DEBUG_SSH_KEY` oder in `SCREENO_DEBUG_SSH_KEY_FILE`.
 

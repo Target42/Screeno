@@ -8,6 +8,11 @@ on:
         required: false
         default: ""
         type: string
+      board:
+        description: pi4, pi5 oder leer für beide
+        required: false
+        default: ""
+        type: string
       debug:
         description: SSH und Startmeldungen auf HDMI für die Fehlersuche
         required: false
@@ -30,9 +35,10 @@ jobs:
       - name: Quellen holen
         uses: actions/checkout@v4
 
-      - name: Images und Sticks für Pi 4 und Pi 5 bauen
+      - name: Images und Sticks bauen
         env:
           SCREENO_SERVER: ${{ github.event.inputs.server || vars.SCREENO_SERVER }}
+          SCREENO_BOARD: ${{ github.event.inputs.board }}
           SCREENO_SIGNING_KEY: ${{ secrets.SCREENO_SIGNING_KEY }}
           SCREENO_DEBUG_INPUT: ${{ github.event.inputs.debug }}
           SCREENO_DEBUG_SSH_KEY: ${{ github.event.inputs.ssh_key }}
@@ -42,19 +48,29 @@ jobs:
           case "${SCREENO_DEBUG_INPUT:-}" in
             true|True|TRUE|1|yes) export SCREENO_DEBUG=1 ;;
           esac
+          boards=()
+          case "${SCREENO_BOARD:-}" in
+            ""|both|beide) boards=(pi4 pi5) ;;
+            pi4|pi5) boards=("$SCREENO_BOARD") ;;
+            *)
+              echo "Modell muss pi4, pi5 oder leer sein: $SCREENO_BOARD" >&2
+              exit 1
+              ;;
+          esac
+          echo "Baue ${boards[*]}"
           tmp="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
           key="${tmp}/signing.pem"
           if [ -n "${SCREENO_SIGNING_KEY:-}" ]; then
             printf '%s\n' "${SCREENO_SIGNING_KEY}" > "${key}"
             sudo --preserve-env=SCREENO_SERVER,SCREENO_DEBUG,SCREENO_DEBUG_SSH_KEY \
               SCREENO_SIGNING_KEY_FILE="${key}" \
-              bash image/build.sh
+              bash image/build.sh "${boards[@]}"
             rm -f "${key}"
           else
             sudo --preserve-env=SCREENO_SERVER,SCREENO_DEBUG,SCREENO_DEBUG_SSH_KEY \
-              bash image/build.sh
+              bash image/build.sh "${boards[@]}"
           fi
-          bash image/stick.sh
+          bash image/stick.sh "${boards[@]}"
 
       - name: Dateien ablegen
         # Gitea 1.26 schließt den Block-Upload von v4 bei großen Dateien
