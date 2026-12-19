@@ -350,7 +350,10 @@ rewrite_cmdline() {
   else
     line=${line//console=tty1/console=tty3}
   fi
-  line=$(printf '%s' "$line" | sed -E 's/init=[^ ]+//g; s/root=[^ ]+/root=PARTUUID='"$DISK_ID"'-02/')
+  # resize gehört zum ersten Start von Raspberry Pi OS. Das Skript setzt eine
+  # neue Laufwerkskennung, schreibt cmdline.txt um und zieht Partition 2 bis
+  # zum Kartenende. Screeno braucht die feste Kennung und die zweite Systempartition.
+  line=$(printf '%s' "$line" | sed -E 's/init=[^ ]+//g; s/(^| )resize( |$)/ /g; s/root=[^ ]+/root=PARTUUID='"$DISK_ID"'-02/')
   local tok
   # cfg80211 sitzt fest im Kernel. Ohne Land bleibt das Funkmodul in der
   # Welt-Regulierung und darf keinen Zugangspunkt öffnen.
@@ -505,7 +508,7 @@ EOF
     serial-getty@ttyAMA0.service serial-getty@ttyS0.service \
     userconfig.service regenerate_ssh_host_keys.service sshswitch.service \
     apt-daily.service apt-daily-upgrade.service apt-daily.timer apt-daily-upgrade.timer \
-    man-db.timer logrotate.timer e2scrub_all.timer; do
+    man-db.timer logrotate.timer e2scrub_all.timer rpi-resize.service; do
     mask_unit "$name"
   done
   enable_unit screeno-agent.service

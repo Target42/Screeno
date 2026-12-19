@@ -117,6 +117,9 @@ case "$cmdline" in
   *init=*) fail "cmdline startet noch init_resize" ;;
   *video=HDMI-A-*) fail "cmdline erzwingt eine Auflösung" ;;
 esac
+case " $cmdline " in
+  *" resize "*) fail "cmdline startet noch die Partitionsvergrößerung" ;;
+esac
 [ "$(tr -d '[:space:]' < "$MNT/boot/screeno.slot")" = A ] || fail "Slot ist nicht A"
 [ -s "$MNT/boot/screeno.version" ] || fail "Version auf der Bootpartition fehlt"
 bootver=$(tr -d '[:space:]' < "$MNT/boot/screeno.version")
@@ -214,6 +217,9 @@ else
   fi
 fi
 [ "$(readlink "$A/etc/systemd/system/getty@tty1.service")" = /dev/null ] || fail "Anmeldung am Bildschirm ist nicht maskiert"
+if [ -f "$A/usr/lib/systemd/system/rpi-resize.service" ] || [ -f "$A/lib/systemd/system/rpi-resize.service" ]; then
+  [ "$(readlink "$A/etc/systemd/system/rpi-resize.service")" = /dev/null ] || fail "Partitionsvergrößerung ist nicht maskiert"
+fi
 sync=$(find "$A/etc/systemd" "$A/usr/lib/systemd" \
   -path '*.wants/systemd-timesyncd.service' -print -quit 2>/dev/null || true)
 if [ -z "$sync" ] || [ "$(readlink "$sync")" = /dev/null ]; then
