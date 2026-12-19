@@ -483,9 +483,18 @@ tmpfs /var/tmp tmpfs defaults,nosuid,nodev,mode=1777 0 0
 tmpfs /var/log tmpfs defaults,nosuid,nodev,noatime,mode=0755,size=32m 0 0
 tmpfs /var/lib/NetworkManager tmpfs defaults,nosuid,nodev,noatime,mode=0755,size=16m 0 0
 tmpfs /var/lib/systemd/timesync tmpfs defaults,nosuid,nodev,noatime,mode=0755,size=1m 0 0
+tmpfs /var/lib/systemd/linger tmpfs defaults,nosuid,nodev,noatime,mode=0755,size=1m 0 0
 EOF
 
-  mkdir -p "$SYS/var/lib/systemd/timesync"
+  mkdir -p "$SYS/var/lib/systemd/timesync" "$SYS/var/lib/systemd/linger"
+  # Die Wurzel ist nur lesbar. Swap, cloud-init und die Paketsicherung
+  # scheitern dort und füllen sonst den Start mit Fehlern.
+  install -d -m 0755 "$SYS/etc/rpi/swap.conf.d" "$SYS/etc/cloud"
+  printf '%s\n' '[Main]' 'Mechanism=none' > "$SYS/etc/rpi/swap.conf.d/screeno.conf"
+  chmod 644 "$SYS/etc/rpi/swap.conf.d/screeno.conf"
+  rm -f "$SYS/var/swap"
+  : > "$SYS/etc/cloud/cloud-init.disabled"
+  chmod 644 "$SYS/etc/cloud/cloud-init.disabled"
   ln -sfn /usr/share/zoneinfo/Europe/Berlin "$SYS/etc/localtime"
   printf '%s\n' Europe/Berlin > "$SYS/etc/timezone"
   printf '%s\n' screeno > "$SYS/etc/hostname"
@@ -508,7 +517,10 @@ EOF
     serial-getty@ttyAMA0.service serial-getty@ttyS0.service \
     userconfig.service regenerate_ssh_host_keys.service sshswitch.service \
     apt-daily.service apt-daily-upgrade.service apt-daily.timer apt-daily-upgrade.timer \
-    man-db.timer logrotate.timer e2scrub_all.timer rpi-resize.service; do
+    man-db.timer logrotate.timer e2scrub_all.timer rpi-resize.service \
+    dpkg-db-backup.timer dpkg-db-backup.service \
+    cloud-init-main.service cloud-init-local.service cloud-init-network.service \
+    cloud-config.service cloud-final.service cloud-init.target; do
     mask_unit "$name"
   done
   enable_unit screeno-agent.service

@@ -165,7 +165,10 @@ echo "ok boot"
 file "$A/usr/bin/screeno-agent" | grep -q 'ARM aarch64' || fail "Agent ist nicht aarch64"
 file "$A/usr/bin/screeno-player" | grep -q 'ARM aarch64' || fail "Player ist nicht aarch64"
 [ -x "$A/usr/lib/screeno/data.sh" ] || fail "data.sh fehlt"
+grep -q 'Laufwerkskennung wiederhergestellt' "$A/usr/lib/screeno/data.sh" \
+  || fail "data.sh hält die Laufwerkskennung nicht fest"
 [ -x "$A/usr/sbin/parted" ] || fail "parted fehlt"
+[ -x "$A/usr/sbin/partx" ] || [ -x "$A/sbin/partx" ] || fail "partx fehlt"
 [ "$(readlink "$A/etc/NetworkManager/system-connections")" = /var/lib/screeno/nm ] \
   || fail "WLAN-Verbindungen liegen nicht auf der Datenpartition"
 grep -q '^address=/#/10.42.0.1$' "$A/etc/NetworkManager/dnsmasq-shared.d/screeno.conf" \
@@ -188,6 +191,10 @@ grep -q '^/dev/root / ext4 defaults,ro' "$A/etc/fstab" || fail "Wurzel ist nicht
 grep -q "PARTUUID=${DISK_ID}-04 /var/lib/screeno" "$A/etc/fstab" || fail "Datenpartition fehlt in fstab"
 grep -q "PARTUUID=${DISK_ID}-01 /boot/firmware vfat defaults,ro" "$A/etc/fstab" || fail "Boot ist beschreibbar"
 grep -q '^tmpfs /var/lib/systemd/timesync tmpfs ' "$A/etc/fstab" || fail "Uhr kann ihren Stand nicht speichern"
+grep -q '^tmpfs /var/lib/systemd/linger tmpfs ' "$A/etc/fstab" || fail "logind kann seinen Stand nicht ablegen"
+[ -f "$A/etc/cloud/cloud-init.disabled" ] || fail "cloud-init ist nicht abgeschaltet"
+grep -q '^Mechanism=none$' "$A/etc/rpi/swap.conf.d/screeno.conf" || fail "Swap ist nicht abgeschaltet"
+[ ! -e "$A/var/swap" ] || fail "Swapdatei liegt noch im Image"
 readlink "$A/etc/localtime" | grep -q 'Europe/Berlin' || fail "Zeitzone ist nicht Berlin"
 [ -f "$A/usr/share/screeno/update.pub" ] || fail "öffentlicher Schlüssel fehlt"
 [ -L "$A/etc/systemd/system/multi-user.target.wants/screeno-agent.service" ] || fail "Agent ist nicht eingeschaltet"
@@ -220,6 +227,8 @@ fi
 if [ -f "$A/usr/lib/systemd/system/rpi-resize.service" ] || [ -f "$A/lib/systemd/system/rpi-resize.service" ]; then
   [ "$(readlink "$A/etc/systemd/system/rpi-resize.service")" = /dev/null ] || fail "Partitionsvergrößerung ist nicht maskiert"
 fi
+[ "$(readlink "$A/etc/systemd/system/dpkg-db-backup.timer")" = /dev/null ] || fail "Paketsicherung ist nicht maskiert"
+[ "$(readlink "$A/etc/systemd/system/cloud-init-main.service")" = /dev/null ] || fail "cloud-init ist nicht maskiert"
 sync=$(find "$A/etc/systemd" "$A/usr/lib/systemd" \
   -path '*.wants/systemd-timesyncd.service' -print -quit 2>/dev/null || true)
 if [ -z "$sync" ] || [ "$(readlink "$sync")" = /dev/null ]; then
