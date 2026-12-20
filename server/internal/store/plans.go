@@ -380,7 +380,7 @@ func (s *Store) LoopForWindow(ctx context.Context, windowID string) ([]LoopRow, 
 		return loadPlaylist(ctx, s.db, playlistID.String)
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT li.position, li.media_id, li.duration_seconds, m.portrait_path, m.duration_ms
+		SELECT li.position, li.media_id, li.duration_seconds, m.portrait_path, m.duration_ms, m.source_width, m.source_height
 		FROM loop_items li
 		JOIN media m ON m.id = li.media_id
 		WHERE li.window_id = ?
@@ -661,7 +661,7 @@ func loadWindows(ctx context.Context, q rowQuery, planOrGroup string, weekday in
 
 func loadStandard(ctx context.Context, q rowQuery, groupID string) ([]LoopRow, error) {
 	rows, err := q.QueryContext(ctx, `
-		SELECT li.position, li.media_id, li.duration_seconds, m.portrait_path, m.duration_ms
+		SELECT li.position, li.media_id, li.duration_seconds, m.portrait_path, m.duration_ms, m.source_width, m.source_height
 		FROM loop_items li
 		JOIN media m ON m.id = li.media_id
 		WHERE li.group_id = ? AND li.plan_id IS NULL AND li.weekday IS NULL AND li.window_id IS NULL
@@ -675,7 +675,7 @@ func loadStandard(ctx context.Context, q rowQuery, groupID string) ([]LoopRow, e
 
 func loadOwnedLoops(ctx context.Context, q rowQuery, groupID string, out *Schedule) error {
 	rows, err := q.QueryContext(ctx, `
-		SELECT li.plan_id, li.weekday, li.window_id, li.position, li.media_id, li.duration_seconds, m.portrait_path, m.duration_ms
+		SELECT li.plan_id, li.weekday, li.window_id, li.position, li.media_id, li.duration_seconds, m.portrait_path, m.duration_ms, m.source_width, m.source_height
 		FROM loop_items li
 		JOIN media m ON m.id = li.media_id
 		WHERE li.group_id = ? AND (li.plan_id IS NOT NULL OR li.window_id IS NOT NULL)
@@ -689,7 +689,7 @@ func loadOwnedLoops(ctx context.Context, q rowQuery, groupID string, out *Schedu
 		var weekday sql.NullInt64
 		var row LoopRow
 		var portrait sql.NullString
-		if err := rows.Scan(&planID, &weekday, &windowID, &row.Position, &row.MediaID, &row.DurationSeconds, &portrait, &row.DurationMs); err != nil {
+		if err := rows.Scan(&planID, &weekday, &windowID, &row.Position, &row.MediaID, &row.DurationSeconds, &portrait, &row.DurationMs, &row.SourceWidth, &row.SourceHeight); err != nil {
 			return err
 		}
 		row.HasPortrait = portrait.Valid && portrait.String != ""

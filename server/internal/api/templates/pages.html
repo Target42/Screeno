@@ -737,6 +737,22 @@
             <label for="name-{{.ID}}">Name <input id="name-{{.ID}}" class="device-name" name="name" maxlength="120" autocomplete="off" value="{{.Name}}" placeholder="zum Beispiel Theke"></label>
             <button type="submit">Speichern</button>
           </form>
+          <form method="post" action="{{$.DeviceAction}}">
+            {{template "csrf" $}}
+            <input type="hidden" name="op" value="margin">
+            <input type="hidden" name="device_id" value="{{.ID}}">
+            <label for="margin-mode-{{.ID}}">Freie Balken
+              <select id="margin-mode-{{.ID}}" name="mode">
+                <option value="off"{{if eq .MarginMode "off"}} selected{{end}}>Schwarz lassen</option>
+                <option value="text"{{if .MarginTextOn}} selected{{end}}>Eigener Text</option>
+                <option value="qr"{{if .MarginQROn}} selected{{end}}>Text und QR-Code</option>
+              </select>
+            </label>
+            <label for="margin-text-{{.ID}}">Text <input id="margin-text-{{.ID}}" name="text" maxlength="80" autocomplete="off" value="{{.MarginText}}" placeholder="zum Beispiel Mittagstisch 11–14 Uhr"></label>
+            <label for="margin-url-{{.ID}}">Adresse für den QR-Code <input id="margin-url-{{.ID}}" name="url" maxlength="300" autocomplete="off" value="{{.MarginURL}}" placeholder="https://…"></label>
+            <p class="muted">Erscheint nur, wenn um den Spot genug freier Rand bleibt. Das Spotbild selbst bleibt frei.</p>
+            <button type="submit">Rand speichern</button>
+          </form>
           {{if .Names}}
           <details{{if not .Name}} open{{end}}>
             <summary>Bisherigen Namen zuordnen</summary>

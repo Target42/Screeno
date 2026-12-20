@@ -36,6 +36,8 @@ pub struct SyncBody {
     pub schedule: Option<SyncSchedule>,
     #[serde(default)]
     pub update: Option<SyncUpdate>,
+    #[serde(default)]
+    pub margin: Option<SyncMargin>,
 }
 
 /// Angebot aus `GET /v1/sync`. Der Agent lädt Paket und Signatur selbst.
@@ -109,6 +111,20 @@ pub struct SyncItem {
     pub url: String,
     #[serde(default)]
     pub fit: String,
+    #[serde(default)]
+    pub source_width: u32,
+    #[serde(default)]
+    pub source_height: u32,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct SyncMargin {
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub url: String,
 }
 
 /// `next_screen` lässt eine laufende Schleife stehen, wenn die neue zwar ankommt,

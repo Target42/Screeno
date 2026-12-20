@@ -8,6 +8,7 @@ mod clock;
 mod font;
 mod frame;
 mod identity;
+mod margin;
 mod playback;
 mod screen;
 mod sync;
@@ -15,9 +16,11 @@ mod totp;
 
 pub use clock::{parse_rfc3339, Clock};
 pub use frame::{
-    compose_brand, compose_image, compose_text, decode_image, Fit, Rgba, FRAME_H, FRAME_W,
+    compose_brand, compose_image, compose_spot, compose_text, decode_image, dest_rect,
+    overlay_video, Fit, Rgba, FRAME_H, FRAME_W,
 };
 pub use identity::Identity;
+pub use margin::{content_on_screen, letterbox, paint_margin, Margin, MarginMode, Rect};
 pub use playback::{
     active_at, atomic_write, clamp_seconds, note_player, Active, Plan, PlanDay, PlanPeriod,
     PlanWindow, Playback, Screen, Slide, CONNECTING_NOTICE, DEVICE_FILE, PLAYBACK_FILE,
@@ -25,8 +28,8 @@ pub use playback::{
 };
 pub use screen::{ScreenSize, SCREEN_FILE};
 pub use sync::{
-    media_stem, next_screen, rotation_of, Kind, Next, SyncBody, SyncDay, SyncItem, SyncPeriod,
-    SyncSchedule, SyncUpdate, SyncWindow,
+    media_stem, next_screen, rotation_of, Kind, Next, SyncBody, SyncDay, SyncItem, SyncMargin,
+    SyncPeriod, SyncSchedule, SyncUpdate, SyncWindow,
 };
 pub use totp::{canonical_secret, code};
 

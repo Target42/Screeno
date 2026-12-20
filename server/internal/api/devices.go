@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -273,6 +274,37 @@ func (s *Server) assignGroup(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (s *Server) putMargin(w http.ResponseWriter, r *http.Request) {
+	acc, ok := s.requireAccount(w, r)
+	if !ok {
+		return
+	}
+	deviceID, ok := devicePath(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Mode string `json:"mode"`
+		Text string `json:"text"`
+		URL  string `json:"url"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	mode, text, rawURL, msg := cleanMargin(body.Mode, body.Text, body.URL)
+	if msg != "" {
+		writeErr(w, http.StatusBadRequest, msg)
+		return
+	}
+	if err := s.store.SetDeviceMargin(r.Context(), acc.ID, deviceID, mode, text, rawURL); err != nil {
+		if !writeDeviceErr(w, err) {
+			internal(w, err)
+		}
+		return
+	}
+	s.writeDevice(w, r, acc, deviceID)
+}
+
 func (s *Server) putDeviceName(w http.ResponseWriter, r *http.Request) {
 	acc, ok := s.requireAccount(w, r)
 	if !ok {
@@ -358,6 +390,51 @@ func writeDeviceErr(w http.ResponseWriter, err error) bool {
 	return true
 }
 
+const (
+	marginOff     = "off"
+	marginText    = "text"
+	marginQR      = "qr"
+	maxMarginText = 80
+	maxMarginURL  = 300
+)
+
+// cleanMargin prüft die Wahl für die freien Balken. Aus braucht weder Text noch Adresse.
+func cleanMargin(mode, text, rawURL string) (string, string, string, string) {
+	mode = strings.TrimSpace(mode)
+	text = strings.Join(strings.Fields(text), " ")
+	rawURL = strings.TrimSpace(rawURL)
+	switch mode {
+	case "", marginOff:
+		return marginOff, text, rawURL, ""
+	case marginText, marginQR:
+	default:
+		return "", "", "", "Rand ist ungültig"
+	}
+	if text == "" {
+		return "", "", "", "Text für den Rand fehlt"
+	}
+	if utf8.RuneCountInString(text) > maxMarginText {
+		return "", "", "", "Text für den Rand ist zu lang"
+	}
+	if mode == marginText {
+		return marginText, text, rawURL, ""
+	}
+	if rawURL == "" {
+		return "", "", "", "Adresse für den QR-Code fehlt"
+	}
+	if !strings.Contains(rawURL, "://") {
+		rawURL = "https://" + rawURL
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return "", "", "", "Adresse für den QR-Code ist ungültig"
+	}
+	if utf8.RuneCountInString(rawURL) > maxMarginURL {
+		return "", "", "", "Adresse für den QR-Code ist zu lang"
+	}
+	return marginQR, text, rawURL, ""
+}
+
 // cleanDeviceName kürzt Leerzeichen. Ein leerer Name ist erlaubt und löscht die Bezeichnung.
 func cleanDeviceName(raw string) (string, string) {
 	name := strings.Join(strings.Fields(raw), " ")
@@ -415,7 +492,26 @@ func (s *Server) deviceState(dev store.Device) map[string]any {
 		return state
 	}
 	state["group_id"] = dev.GroupID
+	putMargin(state, dev)
 	return state
+}
+
+func putMargin(state map[string]any, dev store.Device) {
+	mode := dev.MarginMode
+	if mode != "text" && mode != "qr" {
+		return
+	}
+	if strings.TrimSpace(dev.MarginText) == "" {
+		return
+	}
+	item := map[string]any{
+		"mode": mode,
+		"text": dev.MarginText,
+	}
+	if mode == "qr" && dev.MarginURL != "" {
+		item["url"] = dev.MarginURL
+	}
+	state["margin"] = item
 }
 
 func deviceJSON(dev store.Device, suggestion place.Place) map[string]any {
@@ -456,6 +552,9 @@ func deviceJSON(dev store.Device, suggestion place.Place) map[string]any {
 	if dev.VideoCount != nil {
 		item["video_count"] = *dev.VideoCount
 	}
+	item["margin_mode"] = dev.MarginMode
+	item["margin_text"] = dev.MarginText
+	item["margin_url"] = dev.MarginURL
 	return item
 }
 

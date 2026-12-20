@@ -605,6 +605,15 @@ func TestBrowserDeviceName(t *testing.T) {
 	if !strings.Contains(namedURL.RawQuery, "hinweis=name") || !strings.Contains(page, "Name ist gespeichert") || !strings.Contains(page, "Theke &amp; Bar") {
 		t.Fatalf("named: %s\n%s", namedURL, page)
 	}
+	if !strings.Contains(page, "Freie Balken") || !strings.Contains(page, "Schwarz lassen") {
+		t.Fatalf("margin form: %s", page)
+	}
+	marginURL, page := b.submit("/geraete", page, map[string]string{
+		"op": "margin", "device_id": oldID, "mode": "qr", "text": "Mittagstisch 11–14 Uhr", "url": "https://cafe.example/karte",
+	}, http.StatusOK)
+	if !strings.Contains(marginURL.RawQuery, "hinweis=rand") || !strings.Contains(page, "Rand ist gespeichert") || !strings.Contains(page, "Mittagstisch 11–14 Uhr") || !strings.Contains(page, "https://cafe.example/karte") {
+		t.Fatalf("margin: %s\n%s", marginURL, page)
+	}
 
 	newID, newSecret := testDevice(t)
 	fresh := deviceClient{t: t, base: ts.URL, id: newID, secret: newSecret}

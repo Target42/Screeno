@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use screeno_device::{
-    active_at, compose_brand, compose_image, compose_text, decode_image, Fit, Playback, Rgba,
-    Screen, Slide, PLAYBACK_FILE,
+    active_at, compose_brand, compose_spot, compose_text, decode_image, overlay_video, Fit,
+    Playback, Rgba, Screen, Slide, PLAYBACK_FILE,
 };
 
 use crate::film::{Film, Pixels, Target};
@@ -31,6 +31,10 @@ pub struct Show {
     video_bgr0: Option<Vec<u8>>,
     video_size: (u32, u32),
     video_fit: Fit,
+    video_rotation: i32,
+    video_source: (u32, u32),
+    video_file: (u32, u32),
+    video_native: bool,
     /// Das Video bleibt in Dateigröße. Die Anzeige des Pi vergrößert es.
     scale_on_plane: bool,
     pixels: Pixels,
@@ -62,6 +66,8 @@ enum Paint {
         rel: String,
         path: PathBuf,
         modified: Option<SystemTime>,
+        source_width: u32,
+        source_height: u32,
     },
     Video {
         rotation: i32,
@@ -70,6 +76,8 @@ enum Paint {
         path: PathBuf,
         modified: Option<SystemTime>,
         offset: Duration,
+        source_width: u32,
+        source_height: u32,
     },
 }
 
@@ -84,15 +92,23 @@ impl Paint {
                 fit,
                 rel,
                 modified,
+                source_width,
+                source_height,
                 ..
-            } => format!("image:{rotation}:{fit:?}:{rel}:{modified:?}"),
+            } => format!(
+                "image:{rotation}:{fit:?}:{rel}:{modified:?}:{source_width}x{source_height}"
+            ),
             Paint::Video {
                 rotation,
                 fit,
                 rel,
                 modified,
+                source_width,
+                source_height,
                 ..
-            } => format!("video:{rotation}:{fit:?}:{rel}:{modified:?}"),
+            } => format!(
+                "video:{rotation}:{fit:?}:{rel}:{modified:?}:{source_width}x{source_height}"
+            ),
         }
     }
 }
@@ -123,6 +139,10 @@ impl Show {
             video_bgr0: None,
             video_size: (0, 0),
             video_fit: Fit::Exact,
+            video_rotation: 0,
+            video_source: (0, 0),
+            video_file: (0, 0),
+            video_native: false,
             scale_on_plane: false,
             pixels,
         }
@@ -385,6 +405,8 @@ impl Show {
                 path,
                 modified,
                 offset: self.slide_offset(now),
+                source_width: item.source_width,
+                source_height: item.source_height,
             };
         }
         Paint::Image {
@@ -393,6 +415,8 @@ impl Show {
             rel: item.path.clone(),
             path,
             modified,
+            source_width: item.source_width,
+            source_height: item.source_height,
         }
     }
 
@@ -442,8 +466,27 @@ impl Show {
             return;
         }
         self.video_size = (width, height);
-        self.video_bgr0 = Some(bytes);
+        self.video_bgr0 = Some(self.paint_video(bytes, width, height));
         self.generation = self.generation.wrapping_add(1);
+    }
+
+    fn paint_video(&self, bytes: Vec<u8>, width: u32, height: u32) -> Vec<u8> {
+        if !self.playback.margin.active() {
+            return bytes;
+        }
+        let mut frame = video_to_rgba(self.pixels, width, height, &bytes);
+        overlay_video(
+            &mut frame,
+            self.video_rotation,
+            self.video_fit,
+            self.video_file.0,
+            self.video_file.1,
+            self.video_source.0,
+            self.video_source.1,
+            self.video_native,
+            &self.playback.margin,
+        );
+        rgba_to_video(self.pixels, &frame)
     }
 
     fn render(&mut self, paint: &Paint) -> Result<Rgba, String> {
@@ -468,18 +511,23 @@ impl Show {
                 fit,
                 rel,
                 path,
+                source_width,
+                source_height,
                 ..
             } => {
                 self.playing = None;
                 self.video_bgr0 = None;
                 let bytes = fs::read(path).map_err(|_| rel.clone())?;
                 let image = decode_image(&bytes).map_err(|_| rel.clone())?;
-                Ok(compose_image(
+                Ok(compose_spot(
                     self.width,
                     self.height,
                     *rotation,
                     *fit,
                     &image,
+                    *source_width,
+                    *source_height,
+                    &self.playback.margin,
                 ))
             }
             Paint::Video {
@@ -488,12 +536,18 @@ impl Show {
                 rel,
                 path,
                 offset,
+                source_width,
+                source_height,
                 ..
             } => {
                 self.playing = None;
                 self.video_bgr0 = None;
                 self.video_fit = *fit;
+                self.video_rotation = *rotation;
+                self.video_source = (*source_width, *source_height);
+                self.video_file = crate::film::file_size(path).unwrap_or((0, 0));
                 let native = self.scale_on_plane && *rotation == 0;
+                self.video_native = native;
                 let film = Film::start(
                     path,
                     offset.as_millis() as u64,
@@ -548,6 +602,81 @@ impl Show {
     }
 }
 
+fn video_to_rgba(pixels: Pixels, width: u32, height: u32, raw: &[u8]) -> Rgba {
+    let mut frame = Rgba::black(width, height);
+    match pixels {
+        Pixels::Bgr0 => {
+            for y in 0..height {
+                for x in 0..width {
+                    let i = ((y * width + x) * 4) as usize;
+                    if i + 2 >= raw.len() {
+                        return frame;
+                    }
+                    frame.set(x, y, [raw[i + 2], raw[i + 1], raw[i], 255]);
+                }
+            }
+        }
+        Pixels::Rgb565 => {
+            for y in 0..height {
+                for x in 0..width {
+                    let i = ((y * width + x) * 2) as usize;
+                    if i + 1 >= raw.len() {
+                        return frame;
+                    }
+                    let value = u16::from_le_bytes([raw[i], raw[i + 1]]);
+                    let r = ((value >> 11) & 0x1f) as u8;
+                    let g = ((value >> 5) & 0x3f) as u8;
+                    let b = (value & 0x1f) as u8;
+                    frame.set(
+                        x,
+                        y,
+                        [
+                            (r << 3) | (r >> 2),
+                            (g << 2) | (g >> 4),
+                            (b << 3) | (b >> 2),
+                            255,
+                        ],
+                    );
+                }
+            }
+        }
+    }
+    frame
+}
+
+fn rgba_to_video(pixels: Pixels, frame: &Rgba) -> Vec<u8> {
+    let mut out = Vec::new();
+    match pixels {
+        Pixels::Bgr0 => {
+            out.resize((frame.width * frame.height * 4) as usize, 0);
+            for y in 0..frame.height {
+                for x in 0..frame.width {
+                    let px = frame.pixel(x, y);
+                    let i = ((y * frame.width + x) * 4) as usize;
+                    out[i] = px[2];
+                    out[i + 1] = px[1];
+                    out[i + 2] = px[0];
+                    out[i + 3] = 0;
+                }
+            }
+        }
+        Pixels::Rgb565 => {
+            out.resize((frame.width * frame.height * 2) as usize, 0);
+            for y in 0..frame.height {
+                for x in 0..frame.width {
+                    let px = frame.pixel(x, y);
+                    let value = (u16::from(px[0] >> 3) << 11)
+                        | (u16::from(px[1] >> 2) << 5)
+                        | u16::from(px[2] >> 3);
+                    let i = ((y * frame.width + x) * 2) as usize;
+                    out[i..i + 2].copy_from_slice(&value.to_le_bytes());
+                }
+            }
+        }
+    }
+    out
+}
+
 fn logo(rotation: i32) -> Paint {
     Paint::Brand { rotation }
 }
@@ -566,6 +695,10 @@ fn loop_signature(rotation: i32, items: &[Slide]) -> String {
             Fit::Exact => 'e',
             Fit::Contain => 'c',
         });
+        signature.push(':');
+        signature.push_str(&item.source_width.to_string());
+        signature.push('x');
+        signature.push_str(&item.source_height.to_string());
     }
     signature
 }
@@ -772,6 +905,8 @@ mod tests {
                     duration_seconds: 1,
                     duration_ms: 1000,
                     fit: Fit::Exact,
+                    source_width: 0,
+                    source_height: 0,
                 },
                 slide("media/blue.png", 10),
             ],
@@ -849,6 +984,47 @@ mod tests {
     }
 
     #[test]
+    fn margin_text_stays_in_the_side_bars() {
+        let dir = std::env::temp_dir().join(format!("screeno-margin-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("media")).unwrap();
+        write_sized_png(
+            &dir.join("media").join("tall.png"),
+            400,
+            200,
+            [200, 0, 0, 255],
+        );
+        let mut playback = Playback::slides(
+            0,
+            vec![Slide {
+                path: "media/tall.png".into(),
+                duration_seconds: 10,
+                duration_ms: 0,
+                fit: Fit::Exact,
+                source_width: 50,
+                source_height: 200,
+            }],
+        );
+        playback.margin = screeno_device::Margin {
+            mode: screeno_device::MarginMode::Text,
+            text: "Heute".into(),
+            url: String::new(),
+        };
+        Playback::store(&dir.join(PLAYBACK_FILE), &playback).unwrap();
+        let mut show = Show::new(400, 200);
+        show.update(&dir, Instant::now());
+        assert_eq!(show.frame().pixel(200, 100), [200, 0, 0, 255]);
+        assert!(
+            (0..80).any(
+                |x| (0..200).any(|y| show.frame().pixel(x, y) != [200, 0, 0, 255]
+                    && show.frame().pixel(x, y) != [0, 0, 0, 255])
+            ),
+            "im linken Balken fehlt der Text"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn the_pairing_code_is_drawn() {
         let dir = std::env::temp_dir().join(format!("screeno-code-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -871,6 +1047,8 @@ mod tests {
             duration_seconds: seconds,
             duration_ms: 0,
             fit: Fit::Exact,
+            source_width: 0,
+            source_height: 0,
         }
     }
 
@@ -879,10 +1057,19 @@ mod tests {
     }
 
     fn write_png(path: &Path, pixel: [u8; 4]) {
-        let image = image::RgbaImage::from_pixel(1, 1, image::Rgba(pixel));
+        write_sized_png(path, 1, 1, pixel);
+    }
+
+    fn write_sized_png(path: &Path, width: u32, height: u32, pixel: [u8; 4]) {
+        let image = image::RgbaImage::from_pixel(width, height, image::Rgba(pixel));
         let mut bytes = Vec::new();
         image::codecs::png::PngEncoder::new(&mut bytes)
-            .write_image(image.as_raw(), 1, 1, image::ExtendedColorType::Rgba8)
+            .write_image(
+                image.as_raw(),
+                width,
+                height,
+                image::ExtendedColorType::Rgba8,
+            )
             .unwrap();
         fs::write(path, bytes).unwrap();
     }

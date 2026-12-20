@@ -21,6 +21,8 @@ type itemJSON struct {
 	PortraitURL     *string `json:"portrait_url"`
 	URL             string  `json:"url,omitempty"`
 	Fit             string  `json:"fit,omitempty"`
+	SourceWidth     int     `json:"source_width,omitempty"`
+	SourceHeight    int     `json:"source_height,omitempty"`
 }
 
 func (s *Server) listGroups(w http.ResponseWriter, r *http.Request) {
@@ -211,6 +213,8 @@ func rowsToItems(rows []store.LoopRow) []itemJSON {
 			DurationSeconds: row.DurationSeconds,
 			DurationMs:      row.DurationMs,
 			LandscapeURL:    "/v1/media/" + row.MediaID + "/landscape",
+			SourceWidth:     row.SourceWidth,
+			SourceHeight:    row.SourceHeight,
 		}
 		if row.HasPortrait {
 			u := "/v1/media/" + row.MediaID + "/portrait"

@@ -8,7 +8,7 @@ Screeno zeigt Werbung und lokale Hinweise auf gewöhnlichen Bildschirmen. Am Bil
 
 Gedacht ist das für Läden, Cafés, Praxen, Vereine und ähnliche Betriebe: ein Bildschirm im Fenster, im Verkaufsraum oder im Wartebereich, mit dem Tagesangebot, einem Aushang oder den Öffnungszeiten. Der Monitor oder Fernseher ist ein übliches Gerät mit HDMI-Anschluss. Die Software auf dem Raspberry Pi ist fertig eingerichtet. Strom, Bildschirm und Netz reichen für den Start.
 
-Was laufen soll, legt der Betrieb im Browser fest. Ein Beitrag ist ein Bild, eine kurze Bildfolge oder ein stummes Video. Dazu kommen Wochentage, Uhrzeiten und Zeiträume, zum Beispiel der Mittagstisch von 11 bis 13 Uhr, das Wochenende oder die Tage vor Weihnachten. Mehrere Bildschirme können denselben Ablauf teilen. Ein Betrieb kann Geräte an mehreren Orten betreiben, im Querformat oder hochkant.
+Was laufen soll, legt der Betrieb im Browser fest. Ein Beitrag ist ein Bild, eine kurze Bildfolge oder ein stummes Video. Dazu kommen Wochentage, Uhrzeiten und Zeiträume, zum Beispiel der Mittagstisch von 11 bis 13 Uhr, das Wochenende oder die Tage vor Weihnachten. Mehrere Bildschirme können denselben Ablauf teilen. Ein Betrieb kann Geräte an mehreren Orten betreiben, im Querformat oder hochkant. Passt ein Beitrag nicht auf den ganzen Schirm, bleiben schwarze Balken. Der Betrieb kann dort einen eigenen Satz einblenden und dazu einen QR-Code, den Gäste mit dem Handy öffnen.
 
 ## Was auf dem Bildschirm zu sehen ist
 

@@ -644,6 +644,71 @@ func TestDeviceOrientation(t *testing.T) {
 	}
 }
 
+func TestDeviceMargin(t *testing.T) {
+	t.Parallel()
+	ts := start(t)
+	user := newUser(t, ts.URL)
+	user.json(http.MethodPost, "/v1/accounts", map[string]string{
+		"email": "rand@example.de", "password": "geheimnis-1", "name": "Rand",
+	}, nil, http.StatusCreated)
+	dev := pairDevice(t, ts, user)
+
+	var bad struct {
+		Error string `json:"error"`
+	}
+	user.json(http.MethodPut, "/v1/devices/"+dev.id+"/margin", map[string]string{
+		"mode": "text",
+	}, &bad, http.StatusBadRequest)
+	if bad.Error != "Text für den Rand fehlt" {
+		t.Fatal(bad.Error)
+	}
+	user.json(http.MethodPut, "/v1/devices/"+dev.id+"/margin", map[string]string{
+		"mode": "qr", "text": "Karte",
+	}, &bad, http.StatusBadRequest)
+	if bad.Error != "Adresse für den QR-Code fehlt" {
+		t.Fatal(bad.Error)
+	}
+
+	var saved deviceView
+	user.json(http.MethodPut, "/v1/devices/"+dev.id+"/margin", map[string]string{
+		"mode": "qr", "text": "  Mittagstisch  11–14 Uhr ", "url": "cafe.example/karte",
+	}, &saved, http.StatusOK)
+	if saved.MarginMode != "qr" || saved.MarginText != "Mittagstisch 11–14 Uhr" || saved.MarginURL != "https://cafe.example/karte" {
+		t.Fatalf("saved %+v", saved)
+	}
+
+	user.upload("hoch.png", pngBytes(t, 30, 60), nil, http.StatusCreated)
+	var media []mediaBody
+	user.json(http.MethodGet, "/v1/media", nil, &media, http.StatusOK)
+	if len(media) != 1 {
+		t.Fatalf("media %+v", media)
+	}
+	var groups []groupBody
+	user.json(http.MethodGet, "/v1/groups", nil, &groups, http.StatusOK)
+	user.json(http.MethodPut, "/v1/groups/"+groups[0].ID+"/loop", map[string]any{
+		"items": []map[string]any{{"media_id": media[0].ID, "duration_seconds": 10}},
+	}, nil, http.StatusOK)
+
+	var playing struct {
+		Margin *struct {
+			Mode string `json:"mode"`
+			Text string `json:"text"`
+			URL  string `json:"url"`
+		} `json:"margin"`
+		Loop []struct {
+			SourceWidth  int `json:"source_width"`
+			SourceHeight int `json:"source_height"`
+		} `json:"loop"`
+	}
+	dev.json(http.MethodGet, "/v1/sync", nil, &playing, http.StatusOK)
+	if playing.Margin == nil || playing.Margin.Mode != "qr" || playing.Margin.Text != "Mittagstisch 11–14 Uhr" || playing.Margin.URL != "https://cafe.example/karte" {
+		t.Fatalf("sync margin %+v", playing.Margin)
+	}
+	if len(playing.Loop) != 1 || playing.Loop[0].SourceWidth != 30 || playing.Loop[0].SourceHeight != 60 {
+		t.Fatalf("sync loop %+v", playing.Loop)
+	}
+}
+
 func setClock(srv *api.Server, at time.Time) {
 	srv.SetClock(func() time.Time { return at })
 }
@@ -1115,6 +1180,9 @@ type deviceView struct {
 	VideoCount      *int64     `json:"video_count"`
 	Location        *placeBody `json:"location"`
 	Suggested       *placeBody `json:"suggested_location"`
+	MarginMode      string     `json:"margin_mode"`
+	MarginText      string     `json:"margin_text"`
+	MarginURL       string     `json:"margin_url"`
 }
 
 type playBody struct {

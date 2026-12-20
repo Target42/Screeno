@@ -19,9 +19,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use screeno_device::{
     atomic_write, clamp_seconds, code, media_stem, next_screen, rotation_of, Clock, Fit, Identity,
-    Kind, Next, Plan, PlanDay, PlanPeriod, PlanWindow, Playback, Screen, ScreenSize, Slide,
-    SyncBody, SyncDay, SyncItem, SyncPeriod, SyncSchedule, CONNECTING_NOTICE, DEVICE_FILE,
-    PAIRING_FRESH, PLAYBACK_FILE, SCREEN_FILE,
+    Kind, Margin, MarginMode, Next, Plan, PlanDay, PlanPeriod, PlanWindow, Playback, Screen,
+    ScreenSize, Slide, SyncBody, SyncDay, SyncItem, SyncMargin, SyncPeriod, SyncSchedule,
+    CONNECTING_NOTICE, DEVICE_FILE, PAIRING_FRESH, PLAYBACK_FILE, SCREEN_FILE,
 };
 
 /// Das Logo bleibt kurz stehen, bevor die LAN-Zeile es ablöst.
@@ -293,7 +293,12 @@ impl Agent {
         }
 
         if let Some(schedule) = sync.schedule {
-            return self.apply_schedule(&sync.timezone, &sync.loop_source, schedule);
+            return self.apply_schedule(
+                &sync.timezone,
+                &sync.loop_source,
+                schedule,
+                sync.margin.as_ref(),
+            );
         }
 
         let mut slides = Vec::new();
@@ -325,6 +330,8 @@ impl Agent {
             Next::Replace(Kind::Brand) => Playback::brand(self.rotation),
             Next::Replace(Kind::Slides) => Playback::slides(self.rotation, slides),
         };
+        let mut playback = playback;
+        playback.margin = margin_from(sync.margin.as_ref());
         let keep = media_names(&playback);
         let source = if sync.loop_source.is_empty() {
             String::new()
@@ -345,6 +352,7 @@ impl Agent {
         timezone: &str,
         loop_source: &str,
         schedule: SyncSchedule,
+        margin: Option<&SyncMargin>,
     ) -> Result<(), String> {
         let mut paths = HashMap::new();
         let mut wanted = 0usize;
@@ -379,6 +387,8 @@ impl Agent {
             Next::Replace(Kind::Brand) => Playback::brand(self.rotation),
             Next::Replace(Kind::Slides) => Playback::plan(self.rotation, plan),
         };
+        let mut playback = playback;
+        playback.margin = margin_from(margin);
         let keep = media_names(&playback);
         let source = if loop_source.is_empty() {
             String::new()
@@ -737,6 +747,24 @@ fn slide_from(item: &SyncItem, path: String) -> Slide {
         duration_seconds: clamp_seconds(item.duration_seconds),
         duration_ms: item.duration_ms.min(30_000),
         fit: Fit::parse(&item.fit),
+        source_width: item.source_width,
+        source_height: item.source_height,
+    }
+}
+
+fn margin_from(margin: Option<&SyncMargin>) -> Margin {
+    let Some(margin) = margin else {
+        return Margin::default();
+    };
+    let mode = match margin.mode.as_str() {
+        "text" => MarginMode::Text,
+        "qr" => MarginMode::Qr,
+        _ => MarginMode::Off,
+    };
+    Margin {
+        mode,
+        text: margin.text.clone(),
+        url: margin.url.clone(),
     }
 }
 

@@ -88,17 +88,22 @@ type customerRow struct {
 }
 
 type deviceRow struct {
-	ID          string
-	Name        string
-	Group       string
-	Orientation string
-	Size        string
-	Version     string
-	Seen        string
-	Storage     string
-	UpdateTo    string
-	UpdateReady bool
-	Names       []nameChoice
+	ID           string
+	Name         string
+	Group        string
+	Orientation  string
+	Size         string
+	Version      string
+	Seen         string
+	Storage      string
+	UpdateTo     string
+	UpdateReady  bool
+	Names        []nameChoice
+	MarginMode   string
+	MarginText   string
+	MarginURL    string
+	MarginTextOn bool
+	MarginQROn   bool
 }
 
 type nameChoice struct {
@@ -473,6 +478,14 @@ func (s *Server) saveDevice(w http.ResponseWriter, r *http.Request, owner store.
 			return
 		}
 		hintKey = "update"
+	case "margin":
+		mode, text, rawURL, msg := cleanMargin(r.FormValue("mode"), r.FormValue("text"), r.FormValue("url"))
+		if msg != "" {
+			s.showDevices(w, r, owner, "", msg, "", http.StatusBadRequest, nil)
+			return
+		}
+		err = s.store.SetDeviceMargin(r.Context(), owner.ID, deviceID, mode, text, rawURL)
+		hintKey = "rand"
 	default:
 		s.showDevices(w, r, owner, "", "Ungültige Eingabe", "", http.StatusBadRequest, nil)
 		return
@@ -678,17 +691,22 @@ func (s *Server) deviceRows(r *http.Request, accountID string) ([]deviceRow, err
 		}
 		target, ready := s.pendingUpdate(dev)
 		out = append(out, deviceRow{
-			ID:          dev.ID,
-			Name:        dev.Name,
-			Group:       groupNames[dev.GroupID],
-			Orientation: orientationLabel(dev),
-			Size:        screenLabel(dev),
-			Version:     softwareLabel(dev),
-			Seen:        s.seenLabel(dev.LastSeen),
-			Storage:     storageLabel(dev),
-			UpdateTo:    target,
-			UpdateReady: ready,
-			Names:       choices,
+			ID:           dev.ID,
+			Name:         dev.Name,
+			Group:        groupNames[dev.GroupID],
+			Orientation:  orientationLabel(dev),
+			Size:         screenLabel(dev),
+			Version:      softwareLabel(dev),
+			Seen:         s.seenLabel(dev.LastSeen),
+			Storage:      storageLabel(dev),
+			UpdateTo:     target,
+			UpdateReady:  ready,
+			Names:        choices,
+			MarginMode:   dev.MarginMode,
+			MarginText:   dev.MarginText,
+			MarginURL:    dev.MarginURL,
+			MarginTextOn: dev.MarginMode == "text",
+			MarginQROn:   dev.MarginMode == "qr",
 		})
 	}
 	return out, nil
@@ -898,6 +916,8 @@ func hint(r *http.Request) string {
 		return "Gerät ist gekoppelt."
 	case "name":
 		return "Name ist gespeichert."
+	case "rand":
+		return "Rand ist gespeichert."
 	case "geloescht":
 		return "Gerät ist entfernt."
 	case "uebernommen":

@@ -67,6 +67,16 @@ pub struct Film {
     nudged: bool,
 }
 
+/// `file_size` liest Breite und Höhe der Videodatei.
+pub fn file_size(path: &Path) -> Option<(u32, u32)> {
+    let info = probe(path).ok()?;
+    if info.width == 0 || info.height == 0 {
+        None
+    } else {
+        Some((info.width, info.height))
+    }
+}
+
 pub fn fits_pi4_decoder(width: u32, height: u32) -> bool {
     width > 0 && height > 0 && width <= 1920 && height <= 1080
 }

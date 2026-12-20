@@ -107,11 +107,90 @@ pub fn decode_image(bytes: &[u8]) -> Result<Rgba, String> {
 
 /// `compose_image` setzt die Fassung in den HDMI-Puffer und dreht sie danach.
 pub fn compose_image(fb_w: u32, fb_h: u32, rotation: i32, fit: Fit, image: &Rgba) -> Rgba {
+    compose_spot(
+        fb_w,
+        fb_h,
+        rotation,
+        fit,
+        image,
+        0,
+        0,
+        &crate::margin::Margin::default(),
+    )
+}
+
+/// `compose_spot` setzt die Fassung, blendet den Rand ein und dreht danach.
+pub fn compose_spot(
+    fb_w: u32,
+    fb_h: u32,
+    rotation: i32,
+    fit: Fit,
+    image: &Rgba,
+    source_w: u32,
+    source_h: u32,
+    margin: &crate::margin::Margin,
+) -> Rgba {
     let rotation = normalize(rotation);
     let (vw, vh) = viewer_size(fb_w, fb_h, rotation);
     let mut viewer = Rgba::black(vw, vh);
     blit(&mut viewer, image, fit);
+    let content = crate::margin::content_on_screen(
+        image.width,
+        image.height,
+        source_w,
+        source_h,
+        vw,
+        vh,
+        fit,
+    );
+    crate::margin::paint_margin(&mut viewer, content, margin);
     orient(viewer, rotation)
+}
+
+/// `overlay_video` legt den Rand auf ein schon gesetztes Videobild.
+/// `native` heißt: der Puffer hat die Dateigröße, die Anzeige vergrößert ihn.
+pub fn overlay_video(
+    frame: &mut Rgba,
+    rotation: i32,
+    fit: Fit,
+    file_w: u32,
+    file_h: u32,
+    source_w: u32,
+    source_h: u32,
+    native: bool,
+    margin: &crate::margin::Margin,
+) {
+    if !margin.active() {
+        return;
+    }
+    let rotation = normalize(rotation);
+    if rotation == 0 {
+        let (canvas_w, canvas_h) = (frame.width, frame.height);
+        let fit = if native { Fit::Exact } else { fit };
+        let content = crate::margin::content_on_screen(
+            file_w.max(1),
+            file_h.max(1),
+            source_w,
+            source_h,
+            canvas_w,
+            canvas_h,
+            fit,
+        );
+        crate::margin::paint_margin(frame, content, margin);
+        return;
+    }
+    let mut viewer = unorient(frame.clone(), rotation);
+    let content = crate::margin::content_on_screen(
+        file_w.max(1),
+        file_h.max(1),
+        source_w,
+        source_h,
+        viewer.width,
+        viewer.height,
+        fit,
+    );
+    crate::margin::paint_margin(&mut viewer, content, margin);
+    *frame = orient(viewer, rotation);
 }
 
 /// `compose_brand` setzt das Screeno-Logo auf den hellen Grund und dreht es in den HDMI-Puffer.
@@ -160,6 +239,14 @@ fn orient(viewer: Rgba, rotation: i32) -> Rgba {
         90 => rotate90(viewer),
         270 => rotate270(viewer),
         _ => viewer,
+    }
+}
+
+fn unorient(hdmi: Rgba, rotation: i32) -> Rgba {
+    match rotation {
+        90 => rotate270(hdmi),
+        270 => rotate90(hdmi),
+        _ => hdmi,
     }
 }
 
@@ -226,7 +313,7 @@ fn blit_logo(dst: &mut Rgba, src: &Rgba) {
     }
 }
 
-fn dest_rect(fit: Fit, sw: u32, sh: u32, dw: u32, dh: u32) -> (u32, u32, u32, u32) {
+pub fn dest_rect(fit: Fit, sw: u32, sh: u32, dw: u32, dh: u32) -> (u32, u32, u32, u32) {
     if sw == 0 || sh == 0 || dw == 0 || dh == 0 {
         return (0, 0, 0, 0);
     }

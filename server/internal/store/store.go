@@ -23,7 +23,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const deviceCols = `id, secret, account_id, group_id, last_seen_at, paired_at, created_at, orientation, bottom_edge, address, latitude, longitude, timezone, screen_width, screen_height, software_version, board, software_built, name, disk_free_bytes, disk_total_bytes, image_count, video_count`
+const deviceCols = `id, secret, account_id, group_id, last_seen_at, paired_at, created_at, orientation, bottom_edge, address, latitude, longitude, timezone, screen_width, screen_height, software_version, board, software_built, name, disk_free_bytes, disk_total_bytes, image_count, video_count, margin_mode, margin_text, margin_url`
 
 const accountCols = `id, email, name, role, created_at, address, latitude, longitude, timezone`
 
@@ -117,6 +117,10 @@ type Device struct {
 	DiskTotal  *int64
 	ImageCount *int64
 	VideoCount *int64
+	// MarginMode ist off, text oder qr. Der Player setzt Text und QR in die freien Balken.
+	MarginMode string
+	MarginText string
+	MarginURL  string
 }
 
 // Media ist ein gespeichertes Bild oder Video. PortraitPath ist leer, wenn es keine Hochkantfassung gibt.
@@ -146,6 +150,8 @@ type LoopRow struct {
 	DurationSeconds int
 	HasPortrait     bool
 	DurationMs      int
+	SourceWidth     int
+	SourceHeight    int
 }
 
 // Store ist die geöffnete Datenbank. Eine Verbindung, damit SQLite sich nicht selbst blockiert.
@@ -265,7 +271,32 @@ func migrate(db *sql.DB) error {
 			return err
 		}
 	}
+	if version < 14 {
+		if err := migrateV14(db); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func migrateV14(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmts := []string{
+		`ALTER TABLE devices ADD COLUMN margin_mode TEXT NOT NULL DEFAULT 'off'`,
+		`ALTER TABLE devices ADD COLUMN margin_text TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE devices ADD COLUMN margin_url TEXT NOT NULL DEFAULT ''`,
+		`INSERT INTO schema_migrations (version) VALUES (14)`,
+	}
+	for _, stmt := range stmts {
+		if _, err := tx.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate v14: %w", err)
+		}
+	}
+	return tx.Commit()
 }
 
 func migrateV13(db *sql.DB) error {
@@ -1557,6 +1588,17 @@ func (s *Store) SetDeviceName(ctx context.Context, accountID, deviceID, name str
 	return tx.Commit()
 }
 
+// SetDeviceMargin setzt, was in den freien Balken eines Displays steht.
+func (s *Store) SetDeviceMargin(ctx context.Context, accountID, deviceID, mode, text, rawURL string) error {
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE devices SET margin_mode = ?, margin_text = ?, margin_url = ?
+		WHERE id = ? AND account_id = ?`, mode, text, rawURL, deviceID, accountID)
+	if err != nil {
+		return err
+	}
+	return oneRow(res)
+}
+
 // DeleteCustomer entfernt ein Kundenkonto mit Geräten, Bildern, Schleifen und Sitzungen.
 // Ein Administratorkonto bleibt. Die Bilddateien löscht der Aufrufer danach aus dem Kundenordner.
 func (s *Store) DeleteCustomer(ctx context.Context, accountID string) error {
@@ -1611,7 +1653,7 @@ func (s *Store) DeleteDevice(ctx context.Context, accountID, deviceID string) er
 	return oneRow(res)
 }
 
-// AdoptDevice gibt dem Gerät Namen, Gruppe, Standort und Ausrichtung eines anderen Geräts desselben Kontos.
+// AdoptDevice gibt dem Gerät Namen, Gruppe, Standort, Ausrichtung und Randwahl eines anderen Geräts desselben Kontos.
 // Der bisherige Pi wird entfernt. Kennung, Geheimnis und Bildschirm des neuen Pis bleiben.
 func (s *Store) AdoptDevice(ctx context.Context, accountID, deviceID, fromID string) (Device, error) {
 	if deviceID == fromID {
@@ -1652,10 +1694,12 @@ func (s *Store) AdoptDevice(ctx context.Context, accountID, deviceID, fromID str
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE devices
 		SET name = ?, group_id = ?, orientation = ?, bottom_edge = ?,
-		    address = ?, latitude = ?, longitude = ?, timezone = ?
+		    address = ?, latitude = ?, longitude = ?, timezone = ?,
+		    margin_mode = ?, margin_text = ?, margin_url = ?
 		WHERE id = ? AND account_id = ?`,
 		source.Name, groupID, source.Orientation, edge,
-		address, latitude, longitude, timezone, deviceID, accountID); err != nil {
+		address, latitude, longitude, timezone,
+		source.MarginMode, source.MarginText, source.MarginURL, deviceID, accountID); err != nil {
 		return Device{}, err
 	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM devices WHERE id = ? AND account_id = ?`, fromID, accountID)
@@ -1792,7 +1836,7 @@ func (s *Store) Loop(ctx context.Context, groupID string) ([]LoopRow, error) {
 		return loadPlaylist(ctx, s.db, playlistID.String)
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT li.position, li.media_id, li.duration_seconds, m.portrait_path, m.duration_ms
+		SELECT li.position, li.media_id, li.duration_seconds, m.portrait_path, m.duration_ms, m.source_width, m.source_height
 		FROM loop_items li
 		JOIN media m ON m.id = li.media_id
 		WHERE li.group_id = ? AND li.plan_id IS NULL AND li.weekday IS NULL AND li.window_id IS NULL AND li.playlist_id IS NULL
@@ -1809,7 +1853,7 @@ func scanLoopRows(rows *sql.Rows) ([]LoopRow, error) {
 	for rows.Next() {
 		var row LoopRow
 		var portrait sql.NullString
-		if err := rows.Scan(&row.Position, &row.MediaID, &row.DurationSeconds, &portrait, &row.DurationMs); err != nil {
+		if err := rows.Scan(&row.Position, &row.MediaID, &row.DurationSeconds, &portrait, &row.DurationMs, &row.SourceWidth, &row.SourceHeight); err != nil {
 			return nil, err
 		}
 		row.HasPortrait = portrait.Valid && portrait.String != ""
@@ -1859,7 +1903,7 @@ func scanDevice(sc scanner) (Device, error) {
 	err := sc.Scan(&d.ID, &d.Secret, &account, &group, &last, &paired, &created,
 		&d.Orientation, &bottom, &address, &latitude, &longitude, &timezone,
 		&screenWidth, &screenHeight, &d.SoftwareVersion, &d.Board, &d.SoftwareBuilt, &d.Name,
-		&diskFree, &diskTotal, &imageCount, &videoCount)
+		&diskFree, &diskTotal, &imageCount, &videoCount, &d.MarginMode, &d.MarginText, &d.MarginURL)
 	if err != nil {
 		return Device{}, err
 	}
@@ -1875,6 +1919,9 @@ func scanDevice(sc scanner) (Device, error) {
 	}
 	if d.Orientation == "" {
 		d.Orientation = "landscape"
+	}
+	if d.MarginMode == "" {
+		d.MarginMode = "off"
 	}
 	if screenWidth.Valid {
 		d.ScreenWidth = int(screenWidth.Int64)

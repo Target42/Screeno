@@ -41,6 +41,7 @@
 //	POST   /v1/devices/{id}/adopt
 //	PUT    /v1/devices/{id}/group
 //	PUT    /v1/devices/{id}/orientation
+//	PUT    /v1/devices/{id}/margin
 //	PUT    /v1/devices/{id}/location
 //	DELETE /v1/devices/{id}/location
 //	POST   /v1/pairings
@@ -161,6 +162,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/devices/{id}/adopt", s.adoptDevice)
 	mux.HandleFunc("PUT /v1/devices/{id}/group", s.assignGroup)
 	mux.HandleFunc("PUT /v1/devices/{id}/orientation", s.putOrientation)
+	mux.HandleFunc("PUT /v1/devices/{id}/margin", s.putMargin)
 	mux.HandleFunc("PUT /v1/devices/{id}/location", s.putDevicePlace)
 	mux.HandleFunc("DELETE /v1/devices/{id}/location", s.deleteDevicePlace)
 	mux.HandleFunc("POST /v1/pairings", s.pair)

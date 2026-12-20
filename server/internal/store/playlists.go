@@ -243,7 +243,7 @@ func replacePlaylist(ctx context.Context, q rowQuery, accountID, groupID, playli
 
 func loadPlaylist(ctx context.Context, q rowQuery, playlistID string) ([]LoopRow, error) {
 	rows, err := q.QueryContext(ctx, `
-		SELECT li.position, li.media_id, li.duration_seconds, m.portrait_path, m.duration_ms
+		SELECT li.position, li.media_id, li.duration_seconds, m.portrait_path, m.duration_ms, m.source_width, m.source_height
 		FROM loop_items li
 		JOIN media m ON m.id = li.media_id
 		WHERE li.playlist_id = ?
@@ -279,7 +279,7 @@ func loadPlaylistLoops(ctx context.Context, q rowQuery, groupID string, out *Sch
 		return err
 	}
 	itemRows, err := q.QueryContext(ctx, `
-		SELECT li.playlist_id, li.position, li.media_id, li.duration_seconds, m.portrait_path, m.duration_ms
+		SELECT li.playlist_id, li.position, li.media_id, li.duration_seconds, m.portrait_path, m.duration_ms, m.source_width, m.source_height
 		FROM loop_items li
 		JOIN media m ON m.id = li.media_id
 		WHERE li.group_id = ? AND li.playlist_id IS NOT NULL
@@ -292,7 +292,7 @@ func loadPlaylistLoops(ctx context.Context, q rowQuery, groupID string, out *Sch
 		var playlistID string
 		var row LoopRow
 		var portrait sql.NullString
-		if err := itemRows.Scan(&playlistID, &row.Position, &row.MediaID, &row.DurationSeconds, &portrait, &row.DurationMs); err != nil {
+		if err := itemRows.Scan(&playlistID, &row.Position, &row.MediaID, &row.DurationSeconds, &portrait, &row.DurationMs, &row.SourceWidth, &row.SourceHeight); err != nil {
 			return err
 		}
 		row.HasPortrait = portrait.Valid && portrait.String != ""
