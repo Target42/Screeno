@@ -92,6 +92,10 @@ fi
 grep -q 'Kopplung und Daten bleiben.' "$DIR/screeno/write.sh" || fail "Versionswechsel löscht die Kopplung"
 grep -q 'laufende System zum Stick passen' "$DIR/screeno/write.sh" \
   || fail "Stick hält einen halben Schreibvorgang für fertig"
+grep -q 'iflag=fullblock' "$DIR/screeno/write.sh" \
+  || fail "Keep-Schreiben zählt kurze Pipe-Reads als volle Blöcke"
+grep -q 'iflag=fullblock' "$DIR/screeno/decide.sh" \
+  || fail "Versionslesen zählt kurze Pipe-Reads als volle Blöcke"
 echo "ok dateien"
 
 ver=$(tr -d '[:space:]' < "$DIR/screeno.version")

@@ -259,7 +259,7 @@ screeno_xz_version() {
     on) pipe=1; set +o pipefail ;;
   esac
   # xz endet mit SIGPIPE, sobald die zwei Sektoren da sind.
-  xz -d -c "$1" 2>/dev/null | dd of="$tmp" bs=512 count=2 2>/dev/null || true
+  xz -d -c "$1" 2>/dev/null | dd of="$tmp" bs=512 count=2 iflag=fullblock 2>/dev/null || true
   if [ "$pipe" -eq 1 ]; then
     set -o pipefail
   fi
