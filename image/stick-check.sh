@@ -90,6 +90,8 @@ if grep -q '> /dev/console' "$DIR/screeno/write.sh" \
   fail "Meldungen gehen an mehrere Geräte und erscheinen doppelt"
 fi
 grep -q 'Kopplung und Daten bleiben.' "$DIR/screeno/write.sh" || fail "Versionswechsel löscht die Kopplung"
+grep -q 'laufende System zum Stick passen' "$DIR/screeno/write.sh" \
+  || fail "Stick hält einen halben Schreibvorgang für fertig"
 echo "ok dateien"
 
 ver=$(tr -d '[:space:]' < "$DIR/screeno.version")

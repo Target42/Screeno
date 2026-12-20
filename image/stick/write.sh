@@ -382,9 +382,20 @@ if [ -b "$CARD" ]; then
   fi
   if is_version "$card_ver"; then
     ver_found=1
-    if [ "$card_ver" = "$stick_ver" ]; then
-      ver_same=1
-    fi
+  fi
+  # Der Stempel sitzt am Anfang der Karte. Ein abgebrochener Schreibvorgang
+  # setzt ihn schon, während Boot oder das laufende System noch alt sind.
+  # Gleich ist der Stand nur, wenn Stempel, startfähiger Boot und das
+  # laufende System zum Stick passen.
+  sys_ver=
+  if is_version "$env_ver"; then
+    sys_ver=$env_ver
+  elif is_version "$boot_ver"; then
+    sys_ver=$boot_ver
+  fi
+  if [ "$boot" -eq 1 ] && is_version "$card_ver" && [ "$card_ver" = "$stick_ver" ] \
+    && is_version "$sys_ver" && [ "$sys_ver" = "$stick_ver" ]; then
+    ver_same=1
   fi
   if screeno_release_ok "$env_release"; then
     card_release=$env_release
