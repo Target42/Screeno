@@ -221,22 +221,24 @@ pub fn compose_text(fb_w: u32, fb_h: u32, rotation: i32, text: &str) -> Rgba {
 fn normalize(rotation: i32) -> i32 {
     match rotation {
         90 => 90,
+        180 => 180,
         270 => 270,
         _ => 0,
     }
 }
 
 fn viewer_size(fb_w: u32, fb_h: u32, rotation: i32) -> (u32, u32) {
-    if rotation == 0 {
-        (fb_w, fb_h)
-    } else {
+    if rotation == 90 || rotation == 270 {
         (fb_h, fb_w)
+    } else {
+        (fb_w, fb_h)
     }
 }
 
 fn orient(viewer: Rgba, rotation: i32) -> Rgba {
     match rotation {
         90 => rotate90(viewer),
+        180 => rotate180(viewer),
         270 => rotate270(viewer),
         _ => viewer,
     }
@@ -245,9 +247,21 @@ fn orient(viewer: Rgba, rotation: i32) -> Rgba {
 fn unorient(hdmi: Rgba, rotation: i32) -> Rgba {
     match rotation {
         90 => rotate270(hdmi),
+        180 => rotate180(hdmi),
         270 => rotate90(hdmi),
         _ => hdmi,
     }
+}
+
+/// 180°. Das Panel steht quer und überkopf.
+fn rotate180(src: Rgba) -> Rgba {
+    let mut dst = Rgba::black(src.width, src.height);
+    for y in 0..src.height {
+        for x in 0..src.width {
+            dst.set(src.width - 1 - x, src.height - 1 - y, src.pixel(x, y));
+        }
+    }
+    dst
 }
 
 /// 90° im Uhrzeigersinn. Die linke Kante der Querlage liegt dann unten.
@@ -406,6 +420,13 @@ mod tests {
         let other = compose_image(4, 2, 270, Fit::Exact, &image);
         assert_eq!(other.pixel(0, 1), [255, 0, 0, 255]);
         assert_eq!(other.pixel(3, 0), [0, 0, 0, 255]);
+
+        let mut wide = Rgba::black(4, 2);
+        wide.set(0, 0, [255, 0, 0, 255]);
+        let upside = compose_image(4, 2, 180, Fit::Exact, &wide);
+        assert_eq!((upside.width, upside.height), (4, 2));
+        assert_eq!(upside.pixel(3, 1), [255, 0, 0, 255]);
+        assert_eq!(upside.pixel(0, 0), [0, 0, 0, 255]);
     }
 
     #[test]

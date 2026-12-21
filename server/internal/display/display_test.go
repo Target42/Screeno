@@ -13,6 +13,10 @@ func TestNormalize(t *testing.T) {
 	if _, _, _, err := Normalize(Landscape, EdgeLeft); !errors.Is(err, ErrEdge) {
 		t.Fatalf("landscape edge: %v", err)
 	}
+	orient, edge, rot, err = Normalize(Landscape, EdgeTop)
+	if err != nil || orient != Landscape || edge != EdgeTop || rot != 180 {
+		t.Fatalf("top %s %s %d %v", orient, edge, rot, err)
+	}
 	if _, _, _, err := Normalize(Portrait, ""); !errors.Is(err, ErrEdge) {
 		t.Fatalf("portrait without edge: %v", err)
 	}
@@ -53,6 +57,13 @@ func TestFrames(t *testing.T) {
 	}})
 	if lw != 1920 || lh != 1080 || pw != 1080 || ph != 1920 {
 		t.Fatalf("turned panel %d×%d %d×%d", lw, lh, pw, ph)
+	}
+
+	lw, lh, pw, ph = Frames([]Panel{{
+		Width: 1920, Height: 1080, Orientation: Landscape, BottomEdge: EdgeTop,
+	}})
+	if lw != 1920 || lh != 1080 || pw != 1080 || ph != 1920 {
+		t.Fatalf("upside down %d×%d %d×%d", lw, lh, pw, ph)
 	}
 
 	lw, lh, pw, ph = Frames([]Panel{{Width: 8000, Height: 2000, Orientation: Landscape}})

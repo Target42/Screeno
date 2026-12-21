@@ -131,4 +131,11 @@ func TestUpgradeFromV1KeepsStandardLoop(t *testing.T) {
 	if role != RoleCustomer {
 		t.Fatalf("role %q", role)
 	}
+	var title string
+	if err := st.db.QueryRow(`SELECT title FROM accounts WHERE id = ?`, accountID).Scan(&title); err != nil {
+		t.Fatal(err)
+	}
+	if title != "Alt" {
+		t.Fatalf("title %q", title)
+	}
 }

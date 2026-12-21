@@ -34,6 +34,19 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+func TestReferrerPolicyAllowsMapTiles(t *testing.T) {
+	t.Parallel()
+	ts := start(t)
+	resp, err := http.Get(ts.URL + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if got := resp.Header.Get("Referrer-Policy"); got != "strict-origin-when-cross-origin" {
+		t.Fatalf("Referrer-Policy %q", got)
+	}
+}
+
 func TestAccountPairUploadLoop(t *testing.T) {
 	t.Parallel()
 	ts := start(t)
@@ -45,7 +58,7 @@ func TestAccountPairUploadLoop(t *testing.T) {
 		"password": "geheimnis-1",
 		"name":     "Café Sonnenschein",
 	}, &me, http.StatusCreated)
-	if me.Name != "Café Sonnenschein" || me.Email != "cafe@example.de" {
+	if me.Name != "Café Sonnenschein" || me.Email != "cafe@example.de" || me.Title != "Café Sonnenschein" {
 		t.Fatalf("account %+v", me)
 	}
 
@@ -630,6 +643,24 @@ func TestDeviceOrientation(t *testing.T) {
 
 	turned = deviceView{}
 	user.json(http.MethodPut, "/v1/devices/"+dev.id+"/orientation", map[string]string{
+		"orientation": "landscape", "bottom_edge": "top",
+	}, &turned, http.StatusOK)
+	if turned.Orientation != "landscape" || turned.Rotation != 180 || turned.BottomEdge != "top" {
+		t.Fatalf("top %+v", turned)
+	}
+	playing = playBody{}
+	dev.json(http.MethodGet, "/v1/sync", nil, &playing, http.StatusOK)
+	if playing.Orientation != "landscape" || playing.Rotation != 180 || playing.BottomEdge != "top" {
+		t.Fatalf("upside sync %+v", playing)
+	}
+	if len(playing.Loop) != 2 ||
+		playing.Loop[0].URL != "/v1/media/"+wide.ID+"/landscape" || playing.Loop[0].Fit != "exact" ||
+		playing.Loop[1].URL != "/v1/media/"+tall.ID+"/landscape" || playing.Loop[1].Fit != "exact" {
+		t.Fatalf("upside playback %+v", playing.Loop)
+	}
+
+	turned = deviceView{}
+	user.json(http.MethodPut, "/v1/devices/"+dev.id+"/orientation", map[string]string{
 		"orientation": "landscape",
 	}, &turned, http.StatusOK)
 	if turned.Orientation != "landscape" || turned.Rotation != 0 || turned.BottomEdge != "" {
@@ -816,6 +847,7 @@ type accountBody struct {
 	ID    string `json:"id"`
 	Email string `json:"email"`
 	Name  string `json:"name"`
+	Title string `json:"title"`
 }
 
 type groupBody struct {

@@ -18,7 +18,7 @@ import (
 	"screeno/server/internal/store"
 )
 
-//go:embed templates/pages.html templates/logo.svg
+//go:embed templates/pages.html templates/logo.svg static/leaflet
 var templateFS embed.FS
 
 var pageTmpl = template.Must(template.ParseFS(templateFS, "templates/pages.html"))
@@ -34,6 +34,31 @@ func serveLogo(w http.ResponseWriter, r *http.Request) {
 	w.Write(b)
 }
 
+func serveLeaflet(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimPrefix(r.URL.Path, "/")
+	if name == "" || strings.Contains(name, "..") {
+		http.NotFound(w, r)
+		return
+	}
+	b, err := templateFS.ReadFile("static/" + name)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	switch {
+	case strings.HasSuffix(name, ".css"):
+		w.Header().Set("Content-Type", "text/css; charset=utf-8")
+	case strings.HasSuffix(name, ".js"):
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+	case strings.HasSuffix(name, ".png"):
+		w.Header().Set("Content-Type", "image/png")
+	default:
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	}
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Write(b)
+}
+
 const csrfCookie = "screeno_csrf"
 
 type page struct {
@@ -45,7 +70,10 @@ type page struct {
 	Who            string
 	IsAdmin        bool
 	FormName       string
+	FormTitle      string
 	FormEmail      string
+	TitleAction    string
+	Pins           []mapPin
 	Code           string
 	Action         string
 	DeviceAction   string
@@ -65,6 +93,7 @@ type page struct {
 	WantSummary    string
 	ExcludeSummary string
 	AdsDialog      string
+	PlaceDialog    string
 	MenuBase       string
 	Section        string
 	UploadAction   string
@@ -84,6 +113,7 @@ type page struct {
 type customerRow struct {
 	ID    string
 	Name  string
+	Title string
 	Email string
 }
 
@@ -104,6 +134,15 @@ type deviceRow struct {
 	MarginURL    string
 	MarginTextOn bool
 	MarginQROn   bool
+	Lage         string
+	PlaceSet     bool
+	Address      string
+	Latitude     string
+	Longitude    string
+	Timezone     string
+	MapLat       string
+	MapLon       string
+	MapZoom      string
 }
 
 type nameChoice struct {
@@ -114,7 +153,7 @@ type nameChoice struct {
 func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 	if acc, err := s.currentAccount(r); err == nil {
 		if acc.Role == store.RoleAdmin {
-			s.showCustomers(w, r, "", "", "", http.StatusOK)
+			s.showCustomers(w, r, "", "", "", "", http.StatusOK)
 			return
 		}
 		target := "/geraete"
@@ -297,10 +336,19 @@ func (s *Server) createCustomer(w http.ResponseWriter, r *http.Request) {
 	}
 	email := normEmail(r.FormValue("email"))
 	name := strings.TrimSpace(r.FormValue("name"))
+	title := strings.TrimSpace(r.FormValue("title"))
 	password := r.FormValue("password")
 	if msg := accountProblems(email, password, name); msg != "" {
-		s.showCustomers(w, r, msg, name, email, http.StatusBadRequest)
+		s.showCustomers(w, r, msg, name, title, email, http.StatusBadRequest)
 		return
+	}
+	if title == "" {
+		title = name
+	} else if cleaned, msg := cleanTitle(title); msg != "" {
+		s.showCustomers(w, r, msg, name, title, email, http.StatusBadRequest)
+		return
+	} else {
+		title = cleaned
 	}
 	hash, err := hashPassword(password)
 	if err != nil {
@@ -309,12 +357,18 @@ func (s *Server) createCustomer(w http.ResponseWriter, r *http.Request) {
 	}
 	acc, err := s.store.CreateAccount(r.Context(), email, hash, name, s.now())
 	if errors.Is(err, store.ErrEmailTaken) {
-		s.showCustomers(w, r, "E-Mail ist bereits registriert", name, email, http.StatusConflict)
+		s.showCustomers(w, r, "E-Mail ist bereits registriert", name, title, email, http.StatusConflict)
 		return
 	}
 	if err != nil {
 		s.fail(w, r, err)
 		return
+	}
+	if title != acc.Title {
+		if err := s.store.SetAccountTitle(r.Context(), acc.ID, title); err != nil {
+			s.fail(w, r, err)
+			return
+		}
 	}
 	http.Redirect(w, r, "/kunden/"+acc.ID+"/geraete?hinweis=konto", http.StatusSeeOther)
 }
@@ -486,6 +540,22 @@ func (s *Server) saveDevice(w http.ResponseWriter, r *http.Request, owner store.
 		}
 		err = s.store.SetDeviceMargin(r.Context(), owner.ID, deviceID, mode, text, rawURL)
 		hintKey = "rand"
+	case "orientation":
+		orient, edge, msg := parseLage(r.FormValue("lage"))
+		if msg != "" {
+			s.showDevices(w, r, owner, "", msg, "", http.StatusBadRequest, nil)
+			return
+		}
+		err = s.store.SetDeviceOrientation(r.Context(), owner.ID, deviceID, orient, edge)
+		hintKey = "ausrichtung"
+	case "location":
+		p, msg := parsePlaceForm(r.FormValue("address"), r.FormValue("latitude"), r.FormValue("longitude"), r.FormValue("timezone"))
+		if msg != "" {
+			s.showDevicePage(w, r, owner, "", msg, "", http.StatusBadRequest, nil, deviceID)
+			return
+		}
+		err = s.store.SetDevicePlace(r.Context(), owner.ID, deviceID, p)
+		hintKey = "standort"
 	default:
 		s.showDevices(w, r, owner, "", "Ungültige Eingabe", "", http.StatusBadRequest, nil)
 		return
@@ -494,6 +564,10 @@ func (s *Server) saveDevice(w http.ResponseWriter, r *http.Request, owner store.
 		status, msg, known := deviceFailure(err)
 		if !known {
 			s.fail(w, r, err)
+			return
+		}
+		if hintKey == "standort" {
+			s.showDevicePage(w, r, owner, "", msg, "", status, nil, deviceID)
 			return
 		}
 		s.showDevices(w, r, owner, "", msg, "", status, nil)
@@ -565,7 +639,7 @@ func (s *Server) missingCustomer(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, http.StatusNotFound, page{Kind: "message", Title: "Kunde", Error: "Kunde nicht gefunden"})
 }
 
-func (s *Server) showCustomers(w http.ResponseWriter, r *http.Request, errText, name, email string, status int) {
+func (s *Server) showCustomers(w http.ResponseWriter, r *http.Request, errText, name, title, email string, status int) {
 	list, err := s.store.Customers(r.Context())
 	if err != nil {
 		s.fail(w, r, err)
@@ -573,15 +647,19 @@ func (s *Server) showCustomers(w http.ResponseWriter, r *http.Request, errText, 
 	}
 	rows := make([]customerRow, 0, len(list))
 	for _, acc := range list {
-		rows = append(rows, customerRow{ID: acc.ID, Name: acc.Name, Email: acc.Email})
+		rows = append(rows, customerRow{ID: acc.ID, Name: acc.Name, Title: accountTitle(acc), Email: acc.Email})
 	}
 	s.render(w, r, status, page{
 		Kind: "customers", Title: "Kunden", Notice: hint(r), Error: errText,
-		FormName: name, FormEmail: email, Customers: rows,
+		FormName: name, FormTitle: title, FormEmail: email, Customers: rows,
 	})
 }
 
 func (s *Server) showDevices(w http.ResponseWriter, r *http.Request, owner store.Account, notice, errText, code string, status int, draft *adsDraft) {
+	s.showDevicePage(w, r, owner, notice, errText, code, status, draft, "")
+}
+
+func (s *Server) showDevicePage(w http.ResponseWriter, r *http.Request, owner store.Account, notice, errText, code string, status int, draft *adsDraft, placeDialog string) {
 	rows, err := s.deviceRows(r, owner.ID)
 	if err != nil {
 		s.fail(w, r, err)
@@ -607,19 +685,22 @@ func (s *Server) showDevices(w http.ResponseWriter, r *http.Request, owner store
 	deviceAction := "/geraete"
 	deleteAction := "/loeschen"
 	adsAction := "/werbung"
+	titleAction := "/titel"
 	menu := ""
 	if viewer, err := s.currentAccount(r); err == nil && viewer.Role == store.RoleAdmin {
 		action = "/kunden/" + owner.ID + "/koppeln"
 		deviceAction = "/kunden/" + owner.ID + "/geraete"
 		deleteAction = "/kunden/" + owner.ID + "/loeschen"
 		adsAction = "/kunden/" + owner.ID + "/werbung"
+		titleAction = "/kunden/" + owner.ID + "/titel"
 		menu = "/kunden/" + owner.ID
 	}
 	s.render(w, r, status, page{
-		Kind: "devices", Title: owner.Name, Notice: notice, Error: errText, Code: code, Action: action,
+		Kind: "devices", Title: accountTitle(owner), Notice: notice, Error: errText, Code: code, Action: action,
 		DeviceAction:   deviceAction,
 		DeleteAction:   deleteAction,
-		Focus:          customerRow{ID: owner.ID, Name: owner.Name, Email: owner.Email},
+		TitleAction:    titleAction,
+		Focus:          customerRow{ID: owner.ID, Name: owner.Name, Title: accountTitle(owner), Email: owner.Email},
 		Devices:        rows,
 		AdsAction:      adsAction,
 		TradeID:        view.TradeID,
@@ -633,6 +714,7 @@ func (s *Server) showDevices(w http.ResponseWriter, r *http.Request, owner store
 		WantSummary:    view.WantSummary,
 		ExcludeSummary: view.ExcludeSummary,
 		AdsDialog:      adsDialog(draft),
+		PlaceDialog:    placeDialog,
 		MenuBase:       menu,
 		Section:        accountSection(r.URL.Path),
 		UploadAction:   play.UploadAction,
@@ -681,6 +763,10 @@ func (s *Server) deviceRows(r *http.Request, accountID string) ([]deviceRow, err
 			named = append(named, nameChoice{ID: dev.ID, Name: dev.Name})
 		}
 	}
+	acc, err := s.store.Account(r.Context(), accountID)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]deviceRow, 0, len(devs))
 	for _, dev := range devs {
 		var choices []nameChoice
@@ -690,7 +776,7 @@ func (s *Server) deviceRows(r *http.Request, accountID string) ([]deviceRow, err
 			}
 		}
 		target, ready := s.pendingUpdate(dev)
-		out = append(out, deviceRow{
+		row := deviceRow{
 			ID:           dev.ID,
 			Name:         dev.Name,
 			Group:        groupNames[dev.GroupID],
@@ -707,7 +793,10 @@ func (s *Server) deviceRows(r *http.Request, accountID string) ([]deviceRow, err
 			MarginURL:    dev.MarginURL,
 			MarginTextOn: dev.MarginMode == "text",
 			MarginQROn:   dev.MarginMode == "qr",
-		})
+			Lage:         lageOf(dev),
+		}
+		fillPlace(&row, dev, suggestionFor(acc.Place, groups, dev.GroupID))
+		out = append(out, row)
 	}
 	return out, nil
 }
@@ -793,6 +882,9 @@ func screenLabel(dev store.Device) string {
 func orientationLabel(dev store.Device) string {
 	orient, edge, _, err := display.Normalize(dev.Orientation, dev.BottomEdge)
 	if err != nil || orient == display.Landscape {
+		if err == nil && edge == display.EdgeTop {
+			return "quer, überkopf"
+		}
 		return "quer"
 	}
 	if edge == display.EdgeLeft {
@@ -822,7 +914,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, p pa
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' https://tile.openstreetmap.org; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
 	w.WriteHeader(status)
 	if err := pageTmpl.ExecuteTemplate(w, "document", p); err != nil {
 		slog.Error("template", "err", err)
@@ -916,8 +1008,14 @@ func hint(r *http.Request) string {
 		return "Gerät ist gekoppelt."
 	case "name":
 		return "Name ist gespeichert."
+	case "titel":
+		return "Titel ist gespeichert."
 	case "rand":
 		return "Rand ist gespeichert."
+	case "ausrichtung":
+		return "Ausrichtung ist gespeichert."
+	case "standort":
+		return "Standort ist gespeichert."
 	case "geloescht":
 		return "Gerät ist entfernt."
 	case "uebernommen":

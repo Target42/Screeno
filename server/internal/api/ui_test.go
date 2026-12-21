@@ -605,8 +605,14 @@ func TestBrowserDeviceName(t *testing.T) {
 	if !strings.Contains(namedURL.RawQuery, "hinweis=name") || !strings.Contains(page, "Name ist gespeichert") || !strings.Contains(page, "Theke &amp; Bar") {
 		t.Fatalf("named: %s\n%s", namedURL, page)
 	}
-	if !strings.Contains(page, "Freie Balken") || !strings.Contains(page, "Schwarz lassen") {
+	if !strings.Contains(page, "Freie Balken") || !strings.Contains(page, "Schwarz lassen") || !strings.Contains(page, "Ausrichtung speichern") || !strings.Contains(page, "Quer, überkopf") || !strings.Contains(page, "Standort speichern") || !strings.Contains(page, `id="map-`+oldID+`"`) || !strings.Contains(page, `id="place-`+oldID+`"`) {
 		t.Fatalf("margin form: %s", page)
+	}
+	orientURL, page := b.submit("/geraete", page, map[string]string{
+		"op": "orientation", "device_id": oldID, "lage": "portrait-left",
+	}, http.StatusOK)
+	if !strings.Contains(orientURL.RawQuery, "hinweis=ausrichtung") || !strings.Contains(page, "Ausrichtung ist gespeichert") || !strings.Contains(page, "hochkant, linke Kante unten") || !strings.Contains(page, `value="portrait-left" selected`) {
+		t.Fatalf("orientation: %s\n%s", orientURL, page)
 	}
 	marginURL, page := b.submit("/geraete", page, map[string]string{
 		"op": "margin", "device_id": oldID, "mode": "qr", "text": "Mittagstisch 11–14 Uhr", "url": "https://cafe.example/karte",
@@ -828,6 +834,177 @@ func TestBrowserShowsCardUse(t *testing.T) {
 	want := "7,8 GB von 8,3 GB frei · 12 Bilder · 3 Videos"
 	if !strings.Contains(page, want) {
 		t.Fatalf("missing %q in %s", want, page)
+	}
+}
+
+func TestBrowserShowsSpotBars(t *testing.T) {
+	t.Parallel()
+	ts, srv, _ := startServer(t)
+	if _, err := srv.BootstrapAdmin(context.Background(), "leitung@example.de", "admin-passwort", "Plattform"); err != nil {
+		t.Fatal(err)
+	}
+	b := newBrowser(t, ts.URL)
+	login := b.get("/", http.StatusOK)
+	_, home := b.submit("/anmelden", login, map[string]string{
+		"email": "leitung@example.de", "password": "admin-passwort",
+	}, http.StatusOK)
+	loc, _ := b.submit("/kunden", home, map[string]string{
+		"name": "Café Nord", "email": "nord@example.de", "password": "kunden-passwort",
+	}, http.StatusOK)
+	base := strings.TrimSuffix(loc.Path, "/geraete")
+
+	id, secret := testDevice(t)
+	dev := deviceClient{t: t, base: ts.URL, id: id, secret: secret, width: 3440, height: 1440}
+	var hello struct {
+		PairingCode string `json:"pairing_code"`
+	}
+	dev.json(http.MethodPost, "/v1/devices/hello", map[string]any{
+		"id": id, "secret": secret, "width": 3440, "height": 1440,
+	}, &hello, http.StatusOK)
+	_, page := b.submit(base+"/koppeln", b.get(base+"/geraete", http.StatusOK), map[string]string{"code": hello.PairingCode}, http.StatusOK)
+	if !strings.Contains(page, "3440×1440") {
+		t.Fatalf("screen: %s", page)
+	}
+
+	page = b.get(base+"/bilder", http.StatusOK)
+	_, page = b.submitFile(base+"/medien", page, "hoch.png", pngBytes(t, 30, 60), http.StatusOK)
+	if !strings.Contains(page, "30×60") || !strings.Contains(page, "Einblendung möglich") || !strings.Contains(page, "links und rechts") {
+		t.Fatalf("bars: %s", page)
+	}
+
+	page = b.get(base+"/geraete", http.StatusOK)
+	_, page = b.submit(base+"/geraete", page, map[string]string{
+		"op": "orientation", "device_id": id, "lage": "portrait-left",
+	}, http.StatusOK)
+	if !strings.Contains(page, "hochkant, linke Kante unten") {
+		t.Fatalf("turned: %s", page)
+	}
+	page = b.get(base+"/bilder", http.StatusOK)
+	if !strings.Contains(page, "Einblendung möglich") {
+		t.Fatalf("turned bars: %s", page)
+	}
+
+	page = b.get(base+"/geraete", http.StatusOK)
+	placeURL, page := b.submit(base+"/geraete", page, map[string]string{
+		"op": "location", "device_id": id, "address": "Markt 1, Berlin", "latitude": "52.520000", "longitude": "13.405000", "timezone": "Europe/Berlin",
+	}, http.StatusOK)
+	if !strings.Contains(placeURL.RawQuery, "hinweis=standort") || !strings.Contains(page, "Standort ist gespeichert") || !strings.Contains(page, "Markt 1, Berlin") || !strings.Contains(page, `id="place-`+id+`"`) {
+		t.Fatalf("place: %s\n%s", placeURL, page)
+	}
+	_, badPlace := b.submit(base+"/geraete", page, map[string]string{
+		"op": "location", "device_id": id, "address": "Markt 1, Berlin", "timezone": "Europe/Berlin",
+	}, http.StatusBadRequest)
+	if !strings.Contains(badPlace, "Standort fehlt") || !strings.Contains(badPlace, `id="place-`+id+`" class="window place" open`) {
+		t.Fatalf("place error: %s", badPlace)
+	}
+
+	_, page = b.submit(base+"/geraete", page, map[string]string{
+		"op": "orientation", "device_id": id, "lage": "landscape-top",
+	}, http.StatusOK)
+	if !strings.Contains(page, "quer, überkopf") || !strings.Contains(page, `value="landscape-top" selected`) {
+		t.Fatalf("upside: %s", page)
+	}
+}
+
+func TestBrowserCustomerTitleAndPublicMap(t *testing.T) {
+	t.Parallel()
+	ts, srv, _ := startServer(t)
+	if _, err := srv.BootstrapAdmin(context.Background(), "leitung@example.de", "admin-passwort", "Plattform"); err != nil {
+		t.Fatal(err)
+	}
+
+	guest := newBrowser(t, ts.URL)
+	empty := guest.get("/karte", http.StatusOK)
+	if !strings.Contains(empty, `id="firmenkarte"`) || strings.Contains(empty, "Abmelden") || strings.Contains(empty, `class="brand"`) {
+		t.Fatalf("empty map: %s", empty)
+	}
+
+	b := newBrowser(t, ts.URL)
+	login := b.get("/", http.StatusOK)
+	_, home := b.submit("/anmelden", login, map[string]string{
+		"email": "leitung@example.de", "password": "admin-passwort",
+	}, http.StatusOK)
+	if !strings.Contains(home, `href="/karte"`) || !strings.Contains(home, `name="title"`) {
+		t.Fatalf("customers: %s", home)
+	}
+
+	const bakery = `Bäckerei <Nord>`
+	loc, page := b.submit("/kunden", home, map[string]string{
+		"name": "Nord", "title": bakery, "email": "nord@example.de", "password": "kunden-passwort",
+	}, http.StatusOK)
+	base := strings.TrimSuffix(loc.Path, "/geraete")
+	if !strings.Contains(page, "Bäckerei &lt;Nord&gt;") || !strings.Contains(page, `value="Bäckerei &lt;Nord&gt;"`) {
+		t.Fatalf("created title: %s", page)
+	}
+
+	id, secret := testDevice(t)
+	dev := deviceClient{t: t, base: ts.URL, id: id, secret: secret}
+	var hello struct {
+		PairingCode string `json:"pairing_code"`
+	}
+	dev.json(http.MethodPost, "/v1/devices/hello", map[string]string{"id": id, "secret": secret}, &hello, http.StatusOK)
+	_, page = b.submit(base+"/koppeln", page, map[string]string{"code": hello.PairingCode}, http.StatusOK)
+	_, page = b.submit(base+"/geraete", page, map[string]string{
+		"op": "location", "device_id": id, "address": "Markt 1, Berlin", "latitude": "52.520000", "longitude": "13.405000", "timezone": "Europe/Berlin",
+	}, http.StatusOK)
+
+	home = b.get("/", http.StatusOK)
+	_, south := b.submit("/kunden", home, map[string]string{
+		"name": "Süd", "email": "sued@example.de", "password": "kunden-passwort",
+	}, http.StatusOK)
+	if !strings.Contains(south, ">Süd<") {
+		t.Fatalf("default title: %s", south)
+	}
+	southUser := newUser(t, ts.URL)
+	southUser.json(http.MethodPost, "/v1/sessions", map[string]string{
+		"email": "sued@example.de", "password": "kunden-passwort",
+	}, nil, http.StatusOK)
+	southUser.json(http.MethodPut, "/v1/location", map[string]any{
+		"address": "Rathausmarkt 1, Hamburg", "latitude": 53.550000, "longitude": 9.993000,
+	}, nil, http.StatusOK)
+
+	home = b.get("/", http.StatusOK)
+	_, hidden := b.submit("/kunden", home, map[string]string{
+		"name": "Ohne Ort", "email": "ohne@example.de", "password": "kunden-passwort",
+	}, http.StatusOK)
+	if !strings.Contains(hidden, "Ohne Ort") {
+		t.Fatalf("hidden customer: %s", hidden)
+	}
+
+	karte := guest.get("/karte", http.StatusOK)
+	for _, want := range []string{`data-title="Bäckerei &lt;Nord&gt;"`, `data-lat="52.520000"`, `data-lon="13.405000"`, `data-title="Süd"`, `data-lat="53.550000"`, `data-lon="9.993000"`, "leaflet.js"} {
+		if !strings.Contains(karte, want) {
+			t.Fatalf("missing %q in %s", want, karte)
+		}
+	}
+	for _, hide := range []string{"nord@example.de", "sued@example.de", "ohne@example.de", "Ohne Ort", "Abmelden", "leitung@example.de"} {
+		if strings.Contains(karte, hide) {
+			t.Fatalf("leaked %q in %s", hide, karte)
+		}
+	}
+
+	page = b.get(base+"/geraete", http.StatusOK)
+	titleURL, page := b.submit(base+"/titel", page, map[string]string{"title": "  Café   Nord  "}, http.StatusOK)
+	if !strings.Contains(titleURL.RawQuery, "hinweis=titel") || !strings.Contains(page, "Titel ist gespeichert") || !strings.Contains(page, ">Café Nord<") {
+		t.Fatalf("admin title: %s\n%s", titleURL, page)
+	}
+	_, bad := b.submit(base+"/titel", page, map[string]string{"title": " "}, http.StatusBadRequest)
+	if !strings.Contains(bad, "Titel fehlt oder ist zu lang") {
+		t.Fatalf("empty title: %s", bad)
+	}
+
+	_, login = b.submit("/abmelden", bad, nil, http.StatusOK)
+	_, own := b.submit("/anmelden", login, map[string]string{
+		"email": "nord@example.de", "password": "kunden-passwort",
+	}, http.StatusOK)
+	ownURL, own := b.submit("/titel", own, map[string]string{"title": "Bäckerei Nord"}, http.StatusOK)
+	if ownURL.Path != "/geraete" || !strings.Contains(own, ">Bäckerei Nord<") {
+		t.Fatalf("own title: %s\n%s", ownURL, own)
+	}
+
+	karte = guest.get("/karte", http.StatusOK)
+	if !strings.Contains(karte, `data-title="Bäckerei Nord"`) || strings.Contains(karte, "Café Nord") {
+		t.Fatalf("updated map: %s", karte)
 	}
 }
 

@@ -23,6 +23,8 @@ type mediaCard struct {
 	Portrait bool
 	Video    bool
 	Length   string
+	BarNote  string
+	Bars     []string
 }
 
 type loopCard struct {
@@ -330,6 +332,9 @@ func (s *Server) customerPlayback(r *http.Request, owner store.Account) (custome
 			Video:    m.Format == "mp4",
 			Length:   lengthText(m.DurationMs),
 		})
+	}
+	if err := s.fillMediaBars(r.Context(), owner.ID, list, out.Media); err != nil {
+		return customerPlayback{}, err
 	}
 	last := len(rows) - 1
 	for i, row := range rows {

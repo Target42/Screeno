@@ -69,9 +69,13 @@ Ein Zeitraum ist ein weiterer Wochenplan mit erstem und letztem Tag, etwa vom 1.
 
 Die Zeiten gelten in der Zeitzone des Displays. Der Server löst „Wie Vortag“ auf und schickt dem Gerät nur konkrete Fenster.
 
-Jedes Display speichert einen eigenen Standort. Vorgeschlagen wird die Adresse des Kunden. Eine Gerätegruppe kann einen anderen Vorschlag tragen. Ein Kunde kann Displays an mehreren Orten betreiben. Der Radius eines öffentlichen Spots wird gegen den gespeicherten Standort des Displays geprüft.
+Jedes Kundenkonto hat einen Titel, zum Beispiel den Firmennamen. Voreingestellt ist der Name des Kontos. Der Titel steht auf der öffentlichen Karte.
 
-Jedes Display hat eine Ausrichtung, quer oder hochkant. Voreingestellt ist quer. Bei Hochkant legt der Kunde fest, welche Kante unten ist. Die gemeldete Bildgröße ändert daran nichts. Dieselbe Schleife gilt für beide Ausrichtungen. Die Ausrichtung wählt nur die Fassung. Gedreht wird auf dem Pi. Im Menü des Bildschirms bleibt die Drehung aus.
+Die Karte unter `/karte` braucht keine Anmeldung. Sie zeigt nur die Karte mit Stecknadeln. An jeder Nadel steht der Titel des Kunden. Hat ein Gerät einen Standort, gilt der. Ohne Gerätestandort gilt der Standort des Kunden. Fehlen Koordinaten, erscheint der Kunde nicht.
+
+Jedes Display speichert einen eigenen Standort. Vorgeschlagen wird die Adresse des Kunden. Eine Gerätegruppe kann einen anderen Vorschlag tragen. Ein Kunde kann Displays an mehreren Orten betreiben. Der Kunde setzt den Standort auf der Geräteseite in einem kurzen Fenster, die Koordinaten per Karte. Der Radius eines öffentlichen Spots wird gegen den gespeicherten Standort des Displays geprüft.
+
+Jedes Display hat eine Ausrichtung: quer, quer überkopf oder hochkant. Voreingestellt ist quer. Bei Hochkant legt der Kunde fest, welche Kante unten ist. Die gemeldete Bildgröße ändert daran nichts. Der Kunde stellt die Ausrichtung auf der Geräteseite ein. Dieselbe Schleife gilt für alle Ausrichtungen. Die Ausrichtung wählt nur die Fassung. Gedreht wird auf dem Pi. Im Menü des Bildschirms bleibt die Drehung aus. Aus der gemeldeten Bildgröße, der Ausrichtung und der Bildgröße zeigt die Bilderseite den freien Rand jedes Bildes.
 
 ## Offen
 

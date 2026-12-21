@@ -105,7 +105,7 @@ func (s *Store) ClearDevicePlace(ctx context.Context, accountID, deviceID string
 	return oneRow(res)
 }
 
-// SetDeviceOrientation speichert quer oder hochkant und bei Hochkant die Kante unten.
+// SetDeviceOrientation speichert quer, quer überkopf oder hochkant und die Kante unten.
 func (s *Store) SetDeviceOrientation(ctx context.Context, accountID, deviceID, orientation, bottomEdge string) error {
 	var edge any
 	if bottomEdge != "" {

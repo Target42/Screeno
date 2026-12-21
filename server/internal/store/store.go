@@ -25,9 +25,9 @@ import (
 
 const deviceCols = `id, secret, account_id, group_id, last_seen_at, paired_at, created_at, orientation, bottom_edge, address, latitude, longitude, timezone, screen_width, screen_height, software_version, board, software_built, name, disk_free_bytes, disk_total_bytes, image_count, video_count, margin_mode, margin_text, margin_url`
 
-const accountCols = `id, email, name, role, created_at, address, latitude, longitude, timezone`
+const accountCols = `id, email, name, title, role, created_at, address, latitude, longitude, timezone`
 
-const accountColsA = `a.id, a.email, a.name, a.role, a.created_at, a.address, a.latitude, a.longitude, a.timezone`
+const accountColsA = `a.id, a.email, a.name, a.title, a.role, a.created_at, a.address, a.latitude, a.longitude, a.timezone`
 
 var (
 	// ErrNotFound heißt, der Datensatz fehlt oder gehört jemand anderem.
@@ -77,6 +77,7 @@ type Account struct {
 	ID        string
 	Email     string
 	Name      string
+	Title     string
 	Role      string
 	CreatedAt time.Time
 	Place     place.Place
@@ -276,7 +277,31 @@ func migrate(db *sql.DB) error {
 			return err
 		}
 	}
+	if version < 15 {
+		if err := migrateV15(db); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func migrateV15(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmts := []string{
+		`ALTER TABLE accounts ADD COLUMN title TEXT NOT NULL DEFAULT ''`,
+		`UPDATE accounts SET title = name WHERE title = ''`,
+		`INSERT INTO schema_migrations (version) VALUES (15)`,
+	}
+	for _, stmt := range stmts {
+		if _, err := tx.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate v15: %w", err)
+		}
+	}
+	return tx.Commit()
 }
 
 func migrateV14(db *sql.DB) error {
@@ -1169,10 +1194,10 @@ func (s *Store) CreateAccount(ctx context.Context, email, passwordHash, name str
 	}
 	defer tx.Rollback()
 
-	acc := Account{ID: newID(), Email: email, Name: name, Role: RoleCustomer, CreatedAt: now.UTC()}
+	acc := Account{ID: newID(), Email: email, Name: name, Title: name, Role: RoleCustomer, CreatedAt: now.UTC()}
 	_, err = tx.ExecContext(ctx,
-		`INSERT INTO accounts (id, email, password_hash, name, role, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		acc.ID, acc.Email, passwordHash, acc.Name, acc.Role, millis(acc.CreatedAt))
+		`INSERT INTO accounts (id, email, password_hash, name, title, role, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		acc.ID, acc.Email, passwordHash, acc.Name, acc.Title, acc.Role, millis(acc.CreatedAt))
 	if isUnique(err) {
 		return Account{}, ErrEmailTaken
 	}
@@ -1211,10 +1236,10 @@ func (s *Store) CreateAdmin(ctx context.Context, email, passwordHash, name strin
 	if n > 0 {
 		return Account{}, ErrAdminExists
 	}
-	acc := Account{ID: newID(), Email: email, Name: name, Role: RoleAdmin, CreatedAt: now.UTC()}
+	acc := Account{ID: newID(), Email: email, Name: name, Title: name, Role: RoleAdmin, CreatedAt: now.UTC()}
 	_, err = tx.ExecContext(ctx,
-		`INSERT INTO accounts (id, email, password_hash, name, role, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		acc.ID, acc.Email, passwordHash, acc.Name, acc.Role, millis(acc.CreatedAt))
+		`INSERT INTO accounts (id, email, password_hash, name, title, role, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		acc.ID, acc.Email, passwordHash, acc.Name, acc.Title, acc.Role, millis(acc.CreatedAt))
 	if isUnique(err) {
 		return Account{}, ErrEmailTaken
 	}
@@ -1230,6 +1255,15 @@ func (s *Store) CreateAdmin(ctx context.Context, email, passwordHash, name strin
 // Account liefert ein Konto über seine ID.
 func (s *Store) Account(ctx context.Context, id string) (Account, error) {
 	return s.accountWhere(ctx, `id = ?`, id)
+}
+
+// SetAccountTitle speichert den öffentlichen Titel des Kunden, etwa den Firmennamen.
+func (s *Store) SetAccountTitle(ctx context.Context, accountID, title string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE accounts SET title = ? WHERE id = ?`, title, accountID)
+	if err != nil {
+		return err
+	}
+	return oneRow(res)
 }
 
 // Customers listet die Kundenkonten, dem Namen nach.
@@ -1880,7 +1914,7 @@ func scanAccount(sc scanner) (Account, error) {
 	var created int64
 	var address, timezone sql.NullString
 	var latitude, longitude sql.NullFloat64
-	err := sc.Scan(&acc.ID, &acc.Email, &acc.Name, &acc.Role, &created, &address, &latitude, &longitude, &timezone)
+	err := sc.Scan(&acc.ID, &acc.Email, &acc.Name, &acc.Title, &acc.Role, &created, &address, &latitude, &longitude, &timezone)
 	if err != nil {
 		return Account{}, err
 	}

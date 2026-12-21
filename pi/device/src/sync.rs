@@ -161,6 +161,7 @@ pub fn media_stem(url: &str) -> Option<String> {
 pub fn rotation_of(degrees: i32) -> i32 {
     match degrees {
         90 => 90,
+        180 => 180,
         270 => 270,
         _ => 0,
     }

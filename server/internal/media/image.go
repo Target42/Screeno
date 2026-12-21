@@ -15,6 +15,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"math"
+	"os"
 
 	"github.com/disintegration/imageorient"
 	xdraw "golang.org/x/image/draw"
@@ -167,6 +168,23 @@ func letterbox(src image.Image, dstW, dstH int) *image.RGBA {
 	oy := (dstH - nh) / 2
 	draw.Draw(dst, image.Rect(ox, oy, ox+nw, oy+nh), scaled, image.Point{}, draw.Over)
 	return dst
+}
+
+// ImageSize liest Breite und Höhe eines JPEG oder PNG, ohne das ganze Bild zu wandeln.
+func ImageSize(path string) (int, int, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer f.Close()
+	cfg, _, err := image.DecodeConfig(f)
+	if err != nil {
+		return 0, 0, err
+	}
+	if cfg.Width < 1 || cfg.Height < 1 {
+		return 0, 0, ErrConvert
+	}
+	return cfg.Width, cfg.Height, nil
 }
 
 func encode(img image.Image, format string) ([]byte, error) {

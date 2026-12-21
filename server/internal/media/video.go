@@ -113,6 +113,15 @@ type probeInfo struct {
 	Duration float64
 }
 
+// FileSize nennt Breite und Höhe der gespeicherten Fassung.
+func FileSize(ctx context.Context, path string) (int, int, error) {
+	info, err := probe(ctx, path)
+	if err != nil {
+		return 0, 0, err
+	}
+	return info.Width, info.Height, nil
+}
+
 func probe(ctx context.Context, path string) (probeInfo, error) {
 	out, err := run(ctx, "ffprobe",
 		"-v", "error",

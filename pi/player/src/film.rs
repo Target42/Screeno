@@ -394,13 +394,14 @@ fn filter_graph(src_w: u32, src_h: u32, target: Target) -> String {
     }
     let rotation = match target.rotation {
         90 => 90,
+        180 => 180,
         270 => 270,
         _ => 0,
     };
-    let (vw, vh) = if rotation == 0 {
-        (target.width, target.height)
-    } else {
+    let (vw, vh) = if rotation == 90 || rotation == 270 {
         (target.height, target.width)
+    } else {
+        (target.width, target.height)
     };
     let mut parts = Vec::new();
     let same = src_w == vw && src_h == vh && target.fit == Fit::Exact;
@@ -417,6 +418,10 @@ fn filter_graph(src_w: u32, src_h: u32, target: Target) -> String {
     }
     match rotation {
         90 => parts.push("transpose=1".into()),
+        180 => {
+            parts.push("hflip".into());
+            parts.push("vflip".into());
+        }
         270 => parts.push("transpose=2".into()),
         _ => {}
     }
@@ -665,6 +670,10 @@ mod tests {
         assert_eq!(
             filter_graph(1920, 1080, Target { rotation: 270, ..turned }),
             "scale=1080:1920:force_original_aspect_ratio=decrease:flags=fast_bilinear,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black,setsar=1,transpose=2,format=bgr0"
+        );
+        assert_eq!(
+            filter_graph(1280, 720, Target { rotation: 180, fit: Fit::Exact, ..exact }),
+            "hflip,vflip,format=bgr0"
         );
     }
 

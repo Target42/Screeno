@@ -98,11 +98,17 @@ func (s *Server) Handler() http.Handler {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /logo.svg", serveLogo)
+	mux.HandleFunc("GET /leaflet/{file}", serveLeaflet)
+	mux.HandleFunc("GET /leaflet/images/{file}", serveLeaflet)
+	mux.HandleFunc("GET /ort", s.reversePlace)
+	mux.HandleFunc("GET /karte", s.publicMap)
 	mux.HandleFunc("GET /{$}", s.home)
 	mux.HandleFunc("POST /einrichten", s.setup)
 	mux.HandleFunc("POST /anmelden", s.signIn)
 	mux.HandleFunc("POST /abmelden", s.signOut)
 	mux.HandleFunc("POST /kunden", s.createCustomer)
+	mux.HandleFunc("POST /titel", s.saveOwnTitle)
+	mux.HandleFunc("POST /kunden/{id}/titel", s.saveCustomerTitle)
 	mux.HandleFunc("POST /loeschen", s.deleteOwnAccount)
 	mux.HandleFunc("POST /kunden/{id}/loeschen", s.deleteCustomerAccount)
 	mux.HandleFunc("GET /kunden/{id}", s.customerPage)
@@ -220,6 +226,7 @@ func accountJSON(a store.Account) map[string]any {
 		"id":       a.ID,
 		"email":    a.Email,
 		"name":     a.Name,
+		"title":    accountTitle(a),
 		"role":     a.Role,
 		"location": nil,
 	}
@@ -278,7 +285,7 @@ func jsonTime(t time.Time) string {
 func secureHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
 		next.ServeHTTP(w, r)
 	})
 }
