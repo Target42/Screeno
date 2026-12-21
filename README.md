@@ -29,6 +29,16 @@ Er hört auf `:8090`. Datenbank und Bilder liegen unter `server/data`. Unter Win
 
 Tests laufen in `server/` mit `go test ./...`.
 
+## Webseite als Bild
+
+Eine öffentliche Seite lässt sich in die beiden Fassungen für den Bildschirm wandeln. Das Werkzeug braucht Chrome, Chromium oder Edge. Im Verzeichnis `server`:
+
+```
+go run ./cmd/shot https://example.com
+```
+
+Es schreibt `example.com-quer.png` in 1920×1080 und `example.com-hoch.png` in 1080×1920. `-out` wählt das Verzeichnis, `-wait` die Pause nach dem Laden, voreingestellt zwei Sekunden. Cookie-Banner blendet das Werkzeug vor der Aufnahme aus. `SCREEN_BROWSER` setzt den Pfad zum Browser, falls er nicht an einem üblichen Ort liegt. Unter Windows macht `scripts/shot.bat` denselben Aufruf und legt die Dateien unter `server/data/shots` ab. Die PNG-Dateien gehen danach wie jedes andere Bild in den Upload.
+
 ## Agent und Player
 
 Die Programme auf dem Pi sind Rust. Im Verzeichnis `pi`:
