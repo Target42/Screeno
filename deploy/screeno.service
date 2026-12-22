@@ -1,0 +1,23 @@
+[Unit]
+Description=Screeno Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=screeno
+Group=screeno
+EnvironmentFile=-/etc/screeno/server.env
+Environment=SCREEN_ADDR=:8090
+Environment=SCREEN_DATA=/var/lib/screeno
+ExecStart=/usr/bin/screeno
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/screeno
+
+[Install]
+WantedBy=multi-user.target

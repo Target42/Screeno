@@ -1,0 +1,16 @@
+.git
+.gitea
+.gitignore
+bin
+image/work
+image/out
+pi/target
+pi/data
+server/data
+**/*.db
+**/*.db-wal
+**/*.db-shm
+**/*.exe
+**/*.img
+**/*.img.xz
+**/*.img.zst

@@ -1,0 +1,23 @@
+# Screeno-Server. Daten liegen im Volume screeno-data.
+# Öffentliche Adresse und das erste Administratorkonto kommen aus der Umgebung
+# oder aus einer Datei .env neben dieser Datei.
+
+services:
+  screeno:
+    build: .
+    image: screeno
+    ports:
+      - "8090:8090"
+    volumes:
+      - screeno-data:/var/lib/screeno
+    environment:
+      SCREEN_ADDR: ":8090"
+      SCREEN_DATA: /var/lib/screeno
+      SCREEN_PUBLIC_URL: ${SCREEN_PUBLIC_URL:-}
+      SCREEN_ADMIN_EMAIL: ${SCREEN_ADMIN_EMAIL:-}
+      SCREEN_ADMIN_PASSWORD: ${SCREEN_ADMIN_PASSWORD:-}
+      SCREEN_ADMIN_NAME: ${SCREEN_ADMIN_NAME:-Plattform}
+    restart: unless-stopped
+
+volumes:
+  screeno-data:

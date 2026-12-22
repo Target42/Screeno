@@ -12,6 +12,8 @@ Dieser Stand läuft auf dem Raspberry Pi 4. Das Image kennt auch den Pi 5.
 - **Agent** in `pi/agent`. Paarung, Plan, Medien, Läufe und die WLAN-Einrichtung.
 - **Player** in `pi/player`. Spielt die lokale Schleife stumm. Auf dem Pi schreibt er auf den HDMI-Ausgang, am Entwicklungsrechner öffnet er ein Fenster.
 - **Image** in `image/`. Kartenabbild, Update-Paket und die Dateien für den USB-Stick.
+- **Linux** in `deploy/`, `Dockerfile` und `compose.yaml`. Debian-Paket, systemd und Container für den Server.
+- **Windows-Dienst** in `scripts/install-windows-service.ps1`.
 
 Das Konzept steht in [doc/Konzept.md](doc/Konzept.md). Dazu gehören [Inhalte](doc/Inhalte.md), [Gerät](doc/Geraet.md), [Auswertung](doc/Auswertung.md) und [Quellen](doc/Quellen.md).
 
@@ -23,13 +25,55 @@ Der Server braucht Go 1.26. Im Verzeichnis `server`:
 go run ./cmd/screeno
 ```
 
-Er hört auf `:8090`. Datenbank und Bilder liegen unter `server/data`. Unter Windows macht `scripts/start-server.bat` dasselbe.
+Er hört auf `:8090`. Datenbank und Bilder liegen unter `server/data`. Unter Windows macht `scripts/start-server.bat` dasselbe, unter Linux `scripts/start-server.sh`.
 
 `SCREEN_ADMIN_EMAIL` und `SCREEN_ADMIN_PASSWORD` legen beim Start einen Administrator an, wenn noch keiner da ist. `SCREEN_ADMIN_NAME` setzt den Anzeigenamen, voreingestellt auf Plattform. `SCREEN_ADDR` ändert die Adresse, `SCREEN_DATA` das Datenverzeichnis und `SCREEN_DB` den Pfad der Datenbank. `SCREEN_PUBLIC_URL` ist die öffentliche Adresse für Links in Bestätigungsmails. Ohne sie nimmt der Server Host und Schema der Anfrage.
 
 Ohne Anmeldung zeigt `/` die Startseite mit dem Konzept und der Karte im Umkreis von 10 km. Anmelden liegt unter `/anmelden`, Konto anlegen unter `/registrieren`. Administrator und Kunde melden sich auf derselben Seite mit E-Mail und Passwort an. Den Mailserver trägt der Administrator unter dem Menüpunkt Mailserver ein. Ein Kunde, der sich selbst anlegt, bekommt eine Bestätigungsmail und kann sich erst danach anmelden. Konten, die die Plattform anlegt, gelten sofort als bestätigt.
 
 Tests laufen in `server/` mit `go test ./...`.
+
+## Server auf Linux
+
+Videos brauchen `ffmpeg` und `ffprobe` auf dem Server. Die Oberfläche, Leaflet und das Logo stecken in der Programmdatei.
+
+Das Debian-Paket entsteht auf Linux mit Go 1.26 und `dpkg-deb`:
+
+```
+bash scripts/build-deb.sh
+```
+
+`amd64` oder `arm64` wählt die Architektur. Ohne Argument gilt der Rechner. Das Paket liegt unter `dist/`. Installation:
+
+```
+sudo apt install ./dist/screeno-server_1.18_amd64.deb
+```
+
+Der Dienst heißt `screeno`. Daten liegen unter `/var/lib/screeno`. Adresse, öffentliche URL und das erste Administratorkonto stehen in `/etc/screeno/server.env`. Danach `sudo systemctl restart screeno`. Ohne Paket installiert `sudo bash deploy/install.sh /pfad/zu/screeno` dieselbe Programmdatei, den Dienst und die Vorgabedatei.
+
+Der Container bringt den Server und ffmpeg mit:
+
+```
+docker compose up -d --build
+```
+
+Er hört auf Port 8090. Die Daten liegen im Volume `screeno-data`. `SCREEN_PUBLIC_URL`, `SCREEN_ADMIN_EMAIL` und `SCREEN_ADMIN_PASSWORD` kommen aus der Umgebung oder aus einer Datei `.env` neben `compose.yaml`.
+
+## Server auf Windows
+
+Als Dienst startet der Server mit Windows. Die Installation braucht Administratorrechte und Go 1.26:
+
+```
+powershell -ExecutionPolicy Bypass -File scripts\install-windows-service.ps1
+```
+
+Das Skript baut `screeno.exe`, legt den Dienst `Screeno` an und startet ihn. Die Programmdatei liegt unter `C:\Program Files\Screeno`. Findet das Skript `ffmpeg` und `ffprobe`, kopiert es beide daneben. Daten, Log und Einstellungen liegen unter `C:\ProgramData\Screeno`. Adresse, öffentliche URL und das erste Administratorkonto stehen in `server.env`. Danach den Dienst neu starten.
+
+```
+powershell -ExecutionPolicy Bypass -File scripts\uninstall-windows-service.ps1
+```
+
+Das zweite Skript entfernt Dienst und Programmdateien. Die Daten bleiben.
 
 ## Webseite als Bild
 
