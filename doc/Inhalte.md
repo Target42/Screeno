@@ -7,10 +7,16 @@ Teil des [Konzepts](Konzept.md).
 Jeder Spot ist einer von drei Klassen zugeordnet:
 
 - **intern:** läuft nur bei dem Kunden, der ihn eingestellt hat.
-- **öffentlich:** darf auf fremden Displays laufen. Er trägt eine Kategorie, einen Standort als Mittelpunkt und einen Radius in Kilometern. Der Standort wird beim Upload festgelegt. Voreingestellt ist die Adresse des Kunden. Hat der Kunde mehrere Standorte, wählt er den Mittelpunkt.
+- **öffentlich:** darf auf fremden Displays laufen. Er trägt eine Kategorie, einen Standort als Mittelpunkt, einen Radius in Kilometern und seine Werbezeiten.
 - **informativ:** Wetter, Unwetterwarnung und vergleichbare Hinweise. Kann eine Lücke füllen oder fest in einem Plan stehen.
 
-Die Verantwortung für einen Spot liegt beim Kunden, der ihn hochlädt. Ein öffentlicher Spot geht mit dem Upload in die Ausspielung. Sieht ein anderer Kunde einen öffentlichen Spot, kann er sich bei der Plattform beschweren. Ein Gast tut dasselbe von der [Nachschlagseite](Auswertung.md) eines Displays aus oder von der [öffentlichen Seite](Auswertung.md). Die Plattform kann den Spot dann aus der öffentlichen Ausspielung nehmen. Auf den eigenen Displays des Auftraggebers bleibt er, solange er in dessen Plan steht.
+Ein hochgeladener Spot ist zuerst intern. Der Kunde kann ihn öffentlich schalten. Dafür braucht das Konto eine Adresse und ein Gewerbe. Ohne Gerät gilt die Adresse des Kunden. Hat der Kunde Geräte, gehören deren Standorte zu den wählbaren Mittelpunkten. Voreingestellt ist die Adresse des Kunden. Hat der Kunde mehrere Standorte, wählt er den Mittelpunkt.
+
+Den Radius stellt der Kunde am Spot ein. Ein Bäcker bleibt in der Nähe, ein Autohaus darf weiter reichen. Die Plattform setzt Untergrenze, Obergrenze und Startwert. Startwerte sind 1 Kilometer, 50 Kilometer und 10 Kilometer.
+
+Die Werbezeiten hängen am Spot. Voreingestellt darf der Spot jederzeit eine Lücke füllen. Der Kunde kann Wochentage nennen, Uhrzeiten und einen Zeitraum mit erstem und letztem Tag. Ohne Wochentage gilt jeder Tag. Eine Uhrzeit beginnt und endet am selben Tag. Mehrere Uhrzeiten an einem Tag sind erlaubt, etwa Mittag und Abend. Die Zeiten gelten in der Zeitzone des Displays, das den Spot zeigt. Einen Wochenplan mit Schleifen und dem Verweis „Wie Vortag“ gibt es für öffentliche Spots nicht.
+
+Mit dem Speichern geht der öffentliche Spot in die Ausspielung. Die Verantwortung liegt beim Kunden, der ihn hochlädt. Sieht ein anderer Kunde einen öffentlichen Spot, kann er sich bei der Plattform beschweren. Ein Gast tut dasselbe von der [Nachschlagseite](Auswertung.md) eines Displays aus oder von der [öffentlichen Seite](Auswertung.md). Die Plattform kann den Spot dann aus der öffentlichen Ausspielung nehmen. Auf den eigenen Displays des Auftraggebers bleibt er, solange er in dessen Plan steht. Die Werbezeiten gelten für die eigenen Displays nicht. Dort gilt der Plan des Geräts.
 
 Interne und öffentliche Spots, die gelaufen sind, stehen auf der öffentlichen Seite. Ein interner Spot läuft weiter nur bei dem Kunden, der ihn eingestellt hat. Sein Ort auf der Seite ist der Standort der Displays, auf denen er lief. Der Ort eines öffentlichen Spots ist der am Spot gespeicherte Standort.
 
@@ -43,11 +49,12 @@ Die Eigenwerbung ist ein Standbild mit dem Logo. Dasselbe Bild zeigt ein gekoppe
 
 Pro Display führt eine feste Reihe durch die gerade erlaubten fremden Spots. Die nächste Lücke nimmt den nächsten Spot dieser Reihe. Eigene Spots laufen in der Reihenfolge des Plans.
 
-Ein öffentlicher Spot ist auf einem Display erlaubt, wenn drei Dinge zutreffen:
+Ein öffentlicher Spot ist auf einem Display erlaubt, wenn diese Dinge zutreffen:
 
-- Das Display liegt im Radius des Spots. Mittelpunkt ist der am Spot gespeicherte Standort, die Reichweite ist eine Kilometerzahl.
+- Das Display liegt im Radius des Spots. Mittelpunkt ist der am Spot gespeicherte Standort, die Reichweite ist die am Spot eingestellte Kilometerzahl.
 - Die Wettbewerbsgruppe des Spots ist auf dem Display nicht gesperrt.
 - Die Kategorie lässt den Spot durch.
+- Die Uhr des Displays liegt in den Werbezeiten des Spots.
 
 Die Plattform pflegt die Wettbewerbsgruppen. Jedes Gewerbe hängt in genau einer Gruppe. Bistro, Restaurant, Café und Imbiss liegen gemeinsam in der Gastronomie. Bei einfachen Berufen umfasst die Gruppe nur diesen Beruf und seine Schreibweisen. Voreingestellt ist auf dem Display die eigene Gruppe des Kunden gesperrt. Der Kunde kann die gesperrten Gruppen selbst festlegen. Gesperrt wird immer die ganze Gruppe. Einzelne Konkurrenten wählt er nicht.
 
@@ -57,7 +64,9 @@ Die Plattform setzt eine maximale Spotlänge. Startwert sind 30 Sekunden. Länge
 
 ## Pläne und Geräte
 
-Jedes Display ist ein eigener Pi und gehört zu genau einer Gerätegruppe des Kunden. Die Gruppe aller eigenen Geräte ist der Normalfall. Eine Gruppe darf auch nur ein Gerät enthalten.
+Jedes Kundenkonto hat einen Titel, zum Beispiel den Firmennamen. Voreingestellt ist der Name des Kontos. Der Titel steht auf der öffentlichen Karte. Das Konto speichert eine Adresse und ein Gewerbe. Die Adresse ist der Vorschlag für neue Geräte und der voreingestellte Mittelpunkt eines öffentlichen Spots. Ohne Koordinaten erscheint der Kunde nicht auf der Karte. Ein Konto ohne Gerät bleibt ein normales Kundenkonto.
+
+Jedes Display ist ein eigener Pi und gehört zu genau einer Gerätegruppe des Kunden. Die Gruppe aller eigenen Geräte ist der Normalfall. Eine Gruppe darf auch nur ein Gerät enthalten. Ein Konto darf auch kein Gerät haben.
 
 Eine Gerätegruppe hat eine Standard-Schleife. Sie läuft, solange weder der Wochenplan noch ein Zeitraum eine andere Schleife nennt. Wochentage, Uhrzeiten und Zeiträume trägt man nur ein, wo sich die Schleife ändern soll.
 
@@ -68,8 +77,6 @@ Ein Wochentag mit eigener Schleife kann Uhrzeiten dazunehmen. In so einem Fenste
 Ein Zeitraum ist ein weiterer Wochenplan mit erstem und letztem Tag, etwa vom 1.12.2026 bis zum 14.12.2026. Beide Tage gehören dazu. An diesen Tagen gilt nur dieser Plan, mit eigener Standard-Schleife, eigenen Wochentagen und eigenen Uhrzeiten. Liegen zwei Zeiträume auf demselben Tag, gilt der kürzere. Sind beide gleich lang, gilt der mit dem späteren Anfang.
 
 Die Zeiten gelten in der Zeitzone des Displays. Der Server löst „Wie Vortag“ auf und schickt dem Gerät nur konkrete Fenster.
-
-Jedes Kundenkonto hat einen Titel, zum Beispiel den Firmennamen. Voreingestellt ist der Name des Kontos. Der Titel steht auf der öffentlichen Karte.
 
 Die Karte unter `/karte` braucht keine Anmeldung. Sie zeigt nur die Karte mit Stecknadeln. An jeder Nadel steht der Titel des Kunden. Hat ein Gerät einen Standort, gilt der. Ohne Gerätestandort gilt der Standort des Kunden. Fehlen Koordinaten, erscheint der Kunde nicht.
 

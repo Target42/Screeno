@@ -25,9 +25,9 @@ import (
 
 const deviceCols = `id, secret, account_id, group_id, last_seen_at, paired_at, created_at, orientation, bottom_edge, address, latitude, longitude, timezone, screen_width, screen_height, software_version, board, software_built, name, disk_free_bytes, disk_total_bytes, image_count, video_count, margin_mode, margin_text, margin_url, log_upload`
 
-const accountCols = `id, email, name, title, role, created_at, address, latitude, longitude, timezone`
+const accountCols = `id, email, name, title, role, created_at, address, latitude, longitude, timezone, email_confirmed`
 
-const accountColsA = `a.id, a.email, a.name, a.title, a.role, a.created_at, a.address, a.latitude, a.longitude, a.timezone`
+const accountColsA = `a.id, a.email, a.name, a.title, a.role, a.created_at, a.address, a.latitude, a.longitude, a.timezone, a.email_confirmed`
 
 var (
 	// ErrNotFound heißt, der Datensatz fehlt oder gehört jemand anderem.
@@ -74,13 +74,14 @@ const (
 // Account ist ein Konto ohne Passwort.
 // Role ist RoleAdmin für die Plattform oder RoleCustomer für einen Betrieb.
 type Account struct {
-	ID        string
-	Email     string
-	Name      string
-	Title     string
-	Role      string
-	CreatedAt time.Time
-	Place     place.Place
+	ID             string
+	Email          string
+	Name           string
+	Title          string
+	Role           string
+	CreatedAt      time.Time
+	Place          place.Place
+	EmailConfirmed bool
 }
 
 // Group ist eine Gerätegruppe eines Kunden. Place ist der Standortvorschlag der Gruppe.
@@ -298,7 +299,45 @@ func migrate(db *sql.DB) error {
 			return err
 		}
 	}
+	if version < 17 {
+		if err := migrateV17(db); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func migrateV17(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmts := []string{
+		`ALTER TABLE accounts ADD COLUMN email_confirmed INTEGER NOT NULL DEFAULT 1`,
+		`CREATE TABLE mail_settings (
+		  id INTEGER PRIMARY KEY CHECK (id = 1),
+		  host TEXT NOT NULL DEFAULT '',
+		  port INTEGER NOT NULL DEFAULT 587,
+		  username TEXT NOT NULL DEFAULT '',
+		  password TEXT NOT NULL DEFAULT '',
+		  sender TEXT NOT NULL DEFAULT '',
+		  tls_mode TEXT NOT NULL DEFAULT 'starttls'
+		)`,
+		`INSERT INTO mail_settings (id) VALUES (1)`,
+		`CREATE TABLE email_confirmations (
+		  token_hash TEXT PRIMARY KEY,
+		  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+		  expires_at INTEGER NOT NULL
+		)`,
+		`INSERT INTO schema_migrations (version) VALUES (17)`,
+	}
+	for _, stmt := range stmts {
+		if _, err := tx.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate v17: %w", err)
+		}
+	}
+	return tx.Commit()
 }
 
 func migrateV16(db *sql.DB) error {
@@ -1238,7 +1277,7 @@ func (s *Store) CreateAccount(ctx context.Context, email, passwordHash, name str
 
 	acc := Account{ID: newID(), Email: email, Name: name, Title: name, Role: RoleCustomer, CreatedAt: now.UTC()}
 	_, err = tx.ExecContext(ctx,
-		`INSERT INTO accounts (id, email, password_hash, name, title, role, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO accounts (id, email, password_hash, name, title, role, created_at, email_confirmed) VALUES (?, ?, ?, ?, ?, ?, ?, 0)`,
 		acc.ID, acc.Email, passwordHash, acc.Name, acc.Title, acc.Role, millis(acc.CreatedAt))
 	if isUnique(err) {
 		return Account{}, ErrEmailTaken
@@ -1278,9 +1317,9 @@ func (s *Store) CreateAdmin(ctx context.Context, email, passwordHash, name strin
 	if n > 0 {
 		return Account{}, ErrAdminExists
 	}
-	acc := Account{ID: newID(), Email: email, Name: name, Title: name, Role: RoleAdmin, CreatedAt: now.UTC()}
+	acc := Account{ID: newID(), Email: email, Name: name, Title: name, Role: RoleAdmin, CreatedAt: now.UTC(), EmailConfirmed: true}
 	_, err = tx.ExecContext(ctx,
-		`INSERT INTO accounts (id, email, password_hash, name, title, role, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO accounts (id, email, password_hash, name, title, role, created_at, email_confirmed) VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
 		acc.ID, acc.Email, passwordHash, acc.Name, acc.Title, acc.Role, millis(acc.CreatedAt))
 	if isUnique(err) {
 		return Account{}, ErrEmailTaken
@@ -1762,6 +1801,7 @@ func (s *Store) DeleteCustomer(ctx context.Context, accountID string) error {
 		{`DELETE FROM media WHERE account_id = ?`, []any{accountID}},
 		{`DELETE FROM device_groups WHERE account_id = ?`, []any{accountID}},
 		{`DELETE FROM sessions WHERE account_id = ?`, []any{accountID}},
+		{`DELETE FROM email_confirmations WHERE account_id = ?`, []any{accountID}},
 	}
 	for _, step := range steps {
 		if _, err := tx.ExecContext(ctx, step.query, step.args...); err != nil {
@@ -2014,12 +2054,14 @@ func scanAccount(sc scanner) (Account, error) {
 	var created int64
 	var address, timezone sql.NullString
 	var latitude, longitude sql.NullFloat64
-	err := sc.Scan(&acc.ID, &acc.Email, &acc.Name, &acc.Title, &acc.Role, &created, &address, &latitude, &longitude, &timezone)
+	var confirmed int
+	err := sc.Scan(&acc.ID, &acc.Email, &acc.Name, &acc.Title, &acc.Role, &created, &address, &latitude, &longitude, &timezone, &confirmed)
 	if err != nil {
 		return Account{}, err
 	}
 	acc.CreatedAt = fromMillis(created)
 	acc.Place = readPlace(address, latitude, longitude, timezone)
+	acc.EmailConfirmed = confirmed == 1
 	if acc.Role == "" {
 		acc.Role = RoleCustomer
 	}

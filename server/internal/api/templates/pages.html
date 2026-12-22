@@ -7,7 +7,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{if .Title}}{{.Title}} · Screeno{{else}}Screeno{{end}}</title>
   <link rel="icon" href="/logo.svg" type="image/svg+xml">
-  {{if or (eq .Kind "map") (and (eq .Kind "devices") (eq .Section "geraete"))}}<link rel="stylesheet" href="/leaflet/leaflet.css">{{end}}
+  {{if or (eq .Kind "map") (eq .Kind "devices")}}<link rel="stylesheet" href="/leaflet/leaflet.css">{{end}}
   <style>
     :root {
       color-scheme: light;
@@ -347,6 +347,30 @@
           <input id="password" name="password" type="password" autocomplete="current-password" required>
           <button type="submit">Anmelden</button>
         </form>
+        <form method="post" action="/bestaetigung">
+          {{template "csrf" .}}
+          <p class="muted">Noch keine Bestätigung erhalten?</p>
+          <label for="confirm-email">E-Mail</label>
+          <input id="confirm-email" name="email" type="email" autocomplete="username" required value="{{.FormEmail}}">
+          <button class="quiet" type="submit">Bestätigung erneut senden</button>
+        </form>
+      </section>
+      <section class="card">
+        <h2>Konto anlegen</h2>
+        <p class="muted">Damit kann der Betrieb werben oder später einen Pi koppeln. Nach dem Anlegen kommt eine Bestätigungsmail. Adresse und Gewerbe setzt er danach auf dem Konto.</p>
+        <form method="post" action="/registrieren">
+          {{template "csrf" .}}
+          <label for="reg-name">Name</label>
+          <input id="reg-name" name="name" autocomplete="name" required value="{{.FormName}}">
+          <label for="reg-title">Titel</label>
+          <input id="reg-title" name="title" maxlength="120" autocomplete="organization" value="{{.FormTitle}}" placeholder="Firmenname">
+          <p class="muted">Der Titel steht auf der öffentlichen Karte. Bleibt das Feld leer, gilt der Name.</p>
+          <label for="reg-email">E-Mail</label>
+          <input id="reg-email" name="email" type="email" autocomplete="username" required value="{{.FormEmail}}">
+          <label for="reg-password">Passwort</label>
+          <input id="reg-password" name="password" type="password" autocomplete="new-password" required>
+          <button type="submit">Konto anlegen</button>
+        </form>
       </section>
       {{else if eq .Kind "customers"}}
       <section class="card">
@@ -354,7 +378,7 @@
         <p class="muted">Jedes Konto gehört einem Betrieb. Die Geräte hängen danach an diesem Konto. Der Titel steht auf der <a href="/karte">öffentlichen Karte</a>.</p>
         <ul class="plain">
           {{range .Customers}}
-          <li><a href="/kunden/{{.ID}}">{{.Title}}</a> <span class="muted">{{.Email}}</span></li>
+          <li><a href="/kunden/{{.ID}}">{{.Title}}</a> <span class="muted">{{.Email}}</span>{{if not .Confirmed}} <span class="muted">unbestätigt</span>{{end}}</li>
           {{else}}
           <li class="muted">Noch kein Kundenkonto.</li>
           {{end}}
@@ -376,6 +400,30 @@
           <button type="submit">Kundenkonto anlegen</button>
         </form>
       </section>
+      <section class="card">
+        <h2>Mailserver</h2>
+        <p class="muted">Darüber geht die Bestätigungsmail, wenn sich ein Kunde selbst anlegt. Ohne diese Angaben bleibt die Selbstregistrierung zu.</p>
+        <form method="post" action="/mail">
+          {{template "csrf" .}}
+          <label for="mail-host">Host</label>
+          <input id="mail-host" name="host" autocomplete="off" required value="{{.MailHost}}">
+          <label for="mail-port">Port</label>
+          <input id="mail-port" name="port" inputmode="numeric" required value="{{.MailPort}}">
+          <label for="mail-user">Benutzername</label>
+          <input id="mail-user" name="username" autocomplete="off" value="{{.MailUsername}}">
+          <label for="mail-password">Passwort</label>
+          <input id="mail-password" name="password" type="password" autocomplete="new-password" placeholder="{{if .MailPasswordOn}}unverändert lassen{{end}}">
+          <label for="mail-sender">Absender</label>
+          <input id="mail-sender" name="sender" type="email" autocomplete="off" required value="{{.MailSender}}">
+          <label for="mail-tls">Verschlüsselung</label>
+          <select id="mail-tls" name="tls_mode">
+            <option value="starttls"{{if eq .MailTLS "starttls"}} selected{{end}}>STARTTLS</option>
+            <option value="tls"{{if eq .MailTLS "tls"}} selected{{end}}>TLS</option>
+            <option value="none"{{if eq .MailTLS "none"}} selected{{end}}>ohne</option>
+          </select>
+          <button type="submit">Mailserver speichern</button>
+        </form>
+      </section>
       {{else if eq .Kind "devices"}}
       <section class="card">
         {{if .IsAdmin}}<p class="back"><a href="/">Alle Kunden</a></p>{{end}}
@@ -387,6 +435,38 @@
           <input id="title" name="title" maxlength="120" required value="{{.Focus.Title}}">
           <button type="submit">Titel speichern</button>
         </form>
+        <div class="place-row">
+          <h3>Adresse</h3>
+          <p>{{if .AccountPlace}}{{.AccountAddress}}{{else}}Noch keine Adresse{{end}}</p>
+          <button type="button" class="quiet" commandfor="place-konto" command="show-modal">{{if .AccountPlace}}Ändern{{else}}Setzen{{end}}</button>
+        </div>
+        <p class="muted">Die Adresse steht auf der öffentlichen Karte, solange kein Gerät einen eigenen Standort hat. Neue Geräte übernehmen sie als Vorschlag.</p>
+        <dialog id="place-konto" class="window place"{{if eq .PlaceDialog "konto"}} open{{end}}>
+          <form method="post" action="{{.PlaceAction}}">
+            {{template "csrf" .}}
+            <h2>Adresse</h2>
+            {{if and .Error (eq .PlaceDialog "konto")}}<p class="error">{{.Error}}</p>{{end}}
+            <p class="muted">Auf die Karte tippen setzt die Koordinaten. Die Adresse kommt vom Kartenpunkt und lässt sich ändern.</p>
+            <label for="address-konto">Adresse <input id="address-konto" name="address" maxlength="200" autocomplete="street-address" value="{{.AccountAddress}}" placeholder="Adresse des Betriebs" required></label>
+            <div class="map" id="map-konto" data-lat="{{.AccountMapLat}}" data-lon="{{.AccountMapLon}}" data-zoom="{{.AccountMapZoom}}" data-placed="{{if .AccountLat}}1{{end}}"></div>
+            <input type="hidden" name="latitude" id="lat-konto" value="{{.AccountLat}}">
+            <input type="hidden" name="longitude" id="lon-konto" value="{{.AccountLon}}">
+            <label for="zone-konto">Zeitzone <input id="zone-konto" name="timezone" maxlength="64" autocomplete="off" value="{{.AccountZone}}"></label>
+            <div class="actions">
+              <button type="submit">Adresse speichern</button>
+              <button type="button" class="quiet" commandfor="place-konto" command="close">Schließen</button>
+            </div>
+          </form>
+        </dialog>
+        {{if eq .PlaceDialog "konto"}}
+        <script>
+          var placeDialog = document.getElementById("place-konto");
+          if (placeDialog && placeDialog.showModal) {
+            placeDialog.close();
+            placeDialog.showModal();
+          }
+        </script>
+        {{end}}
         <nav class="menu" aria-label="Bereich">
           <a href="{{.MenuBase}}/geraete"{{if eq .Section "geraete"}} aria-current="page"{{end}}>Geräte</a>
           <a href="{{.MenuBase}}/bilder"{{if eq .Section "bilder"}} aria-current="page"{{end}}>Bilder</a>
@@ -935,7 +1015,7 @@
     else map.setView([51.16, 10.45], 6);
     setTimeout(function () { map.invalidateSize(); }, 0);
   </script>
-  {{else if and (eq .Kind "devices") (eq .Section "geraete")}}
+  {{else if eq .Kind "devices"}}
   <script src="/leaflet/leaflet.js"></script>
   <script>
     var maps = {};

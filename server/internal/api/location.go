@@ -265,6 +265,38 @@ func parsePlaceForm(address, latRaw, lonRaw, timezone string) (place.Place, stri
 	return p, ""
 }
 
+type accountPlaceFields struct {
+	Set       bool
+	Address   string
+	Latitude  string
+	Longitude string
+	Timezone  string
+	MapLat    string
+	MapLon    string
+	MapZoom   string
+}
+
+func accountPlaceView(p place.Place) accountPlaceFields {
+	view := accountPlaceFields{
+		Timezone: domain.DefaultTimezone,
+		MapLat:   "51.16",
+		MapLon:   "10.45",
+		MapZoom:  "6",
+	}
+	if !p.Set {
+		return view
+	}
+	view.Set = true
+	view.Address = p.Address
+	view.Latitude = formatCoord(p.Latitude)
+	view.Longitude = formatCoord(p.Longitude)
+	view.Timezone = p.Timezone
+	view.MapLat = view.Latitude
+	view.MapLon = view.Longitude
+	view.MapZoom = "15"
+	return view
+}
+
 func fillPlace(row *deviceRow, dev store.Device, suggestion place.Place) {
 	row.Timezone = domain.DefaultTimezone
 	row.MapLat = "51.16"

@@ -116,6 +116,51 @@ func (s *Server) saveCustomerTitle(w http.ResponseWriter, r *http.Request) {
 	s.saveTitle(w, r, owner, "/kunden/"+owner.ID+"/geraete")
 }
 
+func (s *Server) saveOwnPlace(w http.ResponseWriter, r *http.Request) {
+	if !s.acceptForm(w, r) {
+		return
+	}
+	acc, err := s.currentAccount(r)
+	if err != nil {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+	if acc.Role != store.RoleCustomer {
+		s.render(w, r, http.StatusForbidden, page{
+			Kind: "message", Title: "Berechtigung", Error: "Die Adresse gehört zu einem Kundenkonto",
+		})
+		return
+	}
+	s.saveAccountPlace(w, r, acc, "/geraete")
+}
+
+func (s *Server) saveCustomerPlace(w http.ResponseWriter, r *http.Request) {
+	if !s.acceptForm(w, r) {
+		return
+	}
+	if _, ok := s.adminOnly(w, r); !ok {
+		return
+	}
+	owner, ok := s.customerFromPath(w, r)
+	if !ok {
+		return
+	}
+	s.saveAccountPlace(w, r, owner, "/kunden/"+owner.ID+"/geraete")
+}
+
+func (s *Server) saveAccountPlace(w http.ResponseWriter, r *http.Request, owner store.Account, base string) {
+	p, msg := parsePlaceForm(r.FormValue("address"), r.FormValue("latitude"), r.FormValue("longitude"), r.FormValue("timezone"))
+	if msg != "" {
+		s.showDevicePage(w, r, owner, "", msg, "", http.StatusBadRequest, nil, "konto")
+		return
+	}
+	if err := s.store.SetAccountPlace(r.Context(), owner.ID, p); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	http.Redirect(w, r, base+"?hinweis=adresse", http.StatusSeeOther)
+}
+
 func (s *Server) saveTitle(w http.ResponseWriter, r *http.Request, owner store.Account, base string) {
 	title, msg := cleanTitle(r.FormValue("title"))
 	if msg != "" {

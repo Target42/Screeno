@@ -33,6 +33,7 @@ func main() {
 	defer st.Close()
 
 	srv := api.New(st, dataDir)
+	srv.SetPublicURL(os.Getenv("SCREEN_PUBLIC_URL"))
 	if err := bootstrapAdmin(srv); err != nil {
 		slog.Error("admin", "err", err)
 		os.Exit(1)

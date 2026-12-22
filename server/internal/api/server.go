@@ -9,6 +9,8 @@
 // Die Version ist die Release-Nummer, der Zeitpunkt sagt, welcher Bau neuer ist.
 //
 //	POST   /v1/accounts
+//	POST   /v1/confirmations
+//	POST   /v1/confirmations/resend
 //	POST   /v1/sessions
 //	DELETE /v1/sessions
 //	GET    /v1/me
@@ -61,6 +63,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"screeno/server/internal/domain"
@@ -71,11 +74,19 @@ const sessionCookie = "screeno_session"
 
 var errUnauth = errors.New("api: unauth")
 
+// Mailer verschickt die Bestätigungsmail. Tests setzen einen Mitschnitt.
+type Mailer interface {
+	Ready() bool
+	Send(to, subject, body string) error
+}
+
 // Server bedient die HTTP-Schnittstelle.
 type Server struct {
-	store   *store.Store
-	dataDir string
-	now     func() time.Time
+	store     *store.Store
+	dataDir   string
+	now       func() time.Time
+	mailer    Mailer
+	publicURL string
 }
 
 // New baut den Server. Die Uhr ist die Systemzeit.
@@ -88,6 +99,16 @@ func (s *Server) SetClock(now func() time.Time) {
 	if now != nil {
 		s.now = now
 	}
+}
+
+// SetMailer setzt den Mailversand. Ohne eigenen Mailer gilt der gespeicherte Mailserver.
+func (s *Server) SetMailer(m Mailer) {
+	s.mailer = m
+}
+
+// SetPublicURL setzt die öffentliche Adresse für Links in Mails.
+func (s *Server) SetPublicURL(raw string) {
+	s.publicURL = strings.TrimRight(strings.TrimSpace(raw), "/")
 }
 
 // Handler ist der komplette HTTP-Handler inklusive Kopfzeilen und Zugriffsprotokoll.
@@ -107,10 +128,16 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /{$}", s.home)
 	mux.HandleFunc("POST /einrichten", s.setup)
 	mux.HandleFunc("POST /anmelden", s.signIn)
+	mux.HandleFunc("POST /registrieren", s.signUp)
+	mux.HandleFunc("GET /bestaetigen", s.confirmEmail)
+	mux.HandleFunc("POST /bestaetigung", s.resendConfirm)
+	mux.HandleFunc("POST /mail", s.saveMail)
 	mux.HandleFunc("POST /abmelden", s.signOut)
 	mux.HandleFunc("POST /kunden", s.createCustomer)
 	mux.HandleFunc("POST /titel", s.saveOwnTitle)
 	mux.HandleFunc("POST /kunden/{id}/titel", s.saveCustomerTitle)
+	mux.HandleFunc("POST /standort", s.saveOwnPlace)
+	mux.HandleFunc("POST /kunden/{id}/standort", s.saveCustomerPlace)
 	mux.HandleFunc("POST /loeschen", s.deleteOwnAccount)
 	mux.HandleFunc("POST /kunden/{id}/loeschen", s.deleteCustomerAccount)
 	mux.HandleFunc("GET /kunden/{id}", s.customerPage)
@@ -138,6 +165,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /kunden/{id}/schleife", s.loopCustomer)
 	mux.HandleFunc("POST /kunden/{id}/spielplan", s.loopCustomer)
 	mux.HandleFunc("POST /v1/accounts", s.register)
+	mux.HandleFunc("POST /v1/confirmations", s.confirmEmailAPI)
+	mux.HandleFunc("POST /v1/confirmations/resend", s.resendConfirmAPI)
 	mux.HandleFunc("POST /v1/sessions", s.login)
 	mux.HandleFunc("DELETE /v1/sessions", s.logout)
 	mux.HandleFunc("GET /v1/me", s.me)
@@ -192,6 +221,9 @@ func (s *Server) currentAccount(r *http.Request) (store.Account, error) {
 	if err != nil {
 		return store.Account{}, errUnauth
 	}
+	if !acc.EmailConfirmed {
+		return store.Account{}, errUnauth
+	}
 	return acc, nil
 }
 
@@ -227,12 +259,13 @@ func (s *Server) issueSession(w http.ResponseWriter, r *http.Request, accountID 
 
 func accountJSON(a store.Account) map[string]any {
 	item := map[string]any{
-		"id":       a.ID,
-		"email":    a.Email,
-		"name":     a.Name,
-		"title":    accountTitle(a),
-		"role":     a.Role,
-		"location": nil,
+		"id":              a.ID,
+		"email":           a.Email,
+		"name":            a.Name,
+		"title":           accountTitle(a),
+		"role":            a.Role,
+		"email_confirmed": a.EmailConfirmed,
+		"location":        nil,
 	}
 	if a.Place.Set {
 		item["location"] = placeJSON(a.Place)

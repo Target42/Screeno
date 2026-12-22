@@ -95,14 +95,19 @@ func TestBrowserAdminCustomersAndPairing(t *testing.T) {
 	}
 
 	outsider := newUser(t, ts.URL)
-	var closed map[string]string
+	var later accountBody
 	outsider.json(http.MethodPost, "/v1/accounts", map[string]string{
 		"email":    "spaeter@example.de",
 		"password": "spaeter-passwort",
 		"name":     "Später",
-	}, &closed, http.StatusForbidden)
-	if closed["error"] != "Konten legt die Plattform an" {
-		t.Fatalf("register %+v", closed)
+	}, &later, http.StatusCreated)
+	if later.Name != "Später" || later.Title != "Später" {
+		t.Fatalf("register %+v", later)
+	}
+	var laterMe map[string]any
+	outsider.json(http.MethodGet, "/v1/me", nil, &laterMe, http.StatusOK)
+	if laterMe["role"] != "customer" {
+		t.Fatalf("later me %+v", laterMe)
 	}
 
 	adminClient := newUser(t, ts.URL)
@@ -142,7 +147,7 @@ func TestBrowserAdminCustomersAndPairing(t *testing.T) {
 	if !strings.Contains(page, "Café &amp; Co &lt;Nord&gt;") || !strings.Contains(page, "Kundenkonto ist angelegt") {
 		t.Fatalf("created: %s", page)
 	}
-	if !strings.Contains(page, "Noch kein Gerät") {
+	if !strings.Contains(page, "Noch kein Gerät") || !strings.Contains(page, "Noch keine Adresse") || !strings.Contains(page, `id="place-konto"`) {
 		t.Fatalf("devices: %s", page)
 	}
 
@@ -171,7 +176,7 @@ func TestBrowserAdminCustomersAndPairing(t *testing.T) {
 	}
 
 	_, login := b.submit("/abmelden", paired, nil, http.StatusOK)
-	if strings.Contains(login, "Administrator anlegen") || strings.Contains(login, "Kundenkonto anlegen") || !strings.Contains(login, ">Anmelden<") {
+	if strings.Contains(login, "Administrator anlegen") || strings.Contains(login, "Kundenkonto anlegen") || !strings.Contains(login, ">Anmelden<") || !strings.Contains(login, "Konto anlegen") {
 		t.Fatalf("login: %s", login)
 	}
 	_, wrong := b.submit("/anmelden", login, map[string]string{
@@ -1018,6 +1023,206 @@ func TestBrowserCustomerTitleAndPublicMap(t *testing.T) {
 	karte = guest.get("/karte", http.StatusOK)
 	if !strings.Contains(karte, `data-title="Bäckerei Nord"`) || strings.Contains(karte, "Café Nord") {
 		t.Fatalf("updated map: %s", karte)
+	}
+}
+
+func TestBrowserSelfRegister(t *testing.T) {
+	t.Parallel()
+	ts, srv, _ := startServer(t)
+	if _, err := srv.BootstrapAdmin(context.Background(), "leitung@example.de", "admin-passwort", "Plattform"); err != nil {
+		t.Fatal(err)
+	}
+
+	b := newBrowser(t, ts.URL)
+	login := b.get("/", http.StatusOK)
+	if !strings.Contains(login, ">Anmelden<") || !strings.Contains(login, "Konto anlegen") {
+		t.Fatalf("login: %s", login)
+	}
+
+	_, short := b.submit("/registrieren", login, map[string]string{
+		"name": "Bäckerei West", "email": "west@example.de", "password": "kurz",
+	}, http.StatusBadRequest)
+	if !strings.Contains(short, "Passwort muss zwischen 8 und 72 Zeichen lang sein") || !strings.Contains(short, `value="Bäckerei West"`) {
+		t.Fatalf("short password: %s", short)
+	}
+
+	_, pending := b.submit("/registrieren", short, map[string]string{
+		"name": "Bäckerei West", "title": "Westbäckerei", "email": "west@example.de", "password": "kunden-passwort",
+	}, http.StatusOK)
+	if !strings.Contains(pending, "Bitte die E-Mail bestätigen") || !strings.Contains(pending, "west@example.de") {
+		t.Fatalf("pending: %s", pending)
+	}
+
+	_, blocked := b.submit("/anmelden", pending, map[string]string{
+		"email": "west@example.de", "password": "kunden-passwort",
+	}, http.StatusForbidden)
+	if !strings.Contains(blocked, "Bitte zuerst die E-Mail bestätigen") {
+		t.Fatalf("blocked: %s", blocked)
+	}
+
+	token := confirmToken(t, ts.URL, "west@example.de")
+	confirmed := b.get("/bestaetigen?token="+token, http.StatusOK)
+	if !strings.Contains(confirmed, "E-Mail ist bestätigt") {
+		t.Fatalf("confirmed: %s", confirmed)
+	}
+
+	_, taken := b.submit("/registrieren", confirmed, map[string]string{
+		"name": "Andere", "email": "west@example.de", "password": "kunden-passwort",
+	}, http.StatusConflict)
+	if !strings.Contains(taken, "E-Mail ist bereits registriert") || !strings.Contains(taken, `value="west@example.de"`) {
+		t.Fatalf("taken: %s", taken)
+	}
+
+	_, own := b.submit("/anmelden", taken, map[string]string{
+		"email": "west@example.de", "password": "kunden-passwort",
+	}, http.StatusOK)
+	if !strings.Contains(own, ">Westbäckerei<") || strings.Contains(own, "Kundenkonto anlegen") {
+		t.Fatalf("signed in: %s", own)
+	}
+}
+
+func TestBrowserMailSettings(t *testing.T) {
+	t.Parallel()
+	ts, srv, _ := startServer(t)
+	if _, err := srv.BootstrapAdmin(context.Background(), "leitung@example.de", "admin-passwort", "Plattform"); err != nil {
+		t.Fatal(err)
+	}
+	admin := newBrowser(t, ts.URL)
+	login := admin.get("/", http.StatusOK)
+	_, home := admin.submit("/anmelden", login, map[string]string{
+		"email": "leitung@example.de", "password": "admin-passwort",
+	}, http.StatusOK)
+	if !strings.Contains(home, "Mailserver") || !strings.Contains(home, `action="/mail"`) {
+		t.Fatalf("mail form: %s", home)
+	}
+	_, saved := admin.submit("/mail", home, map[string]string{
+		"host": "smtp.example.de", "port": "587", "username": "screeno",
+		"password": "geheim", "sender": "noreply@example.de", "tls_mode": "starttls",
+	}, http.StatusOK)
+	if !strings.Contains(saved, "Mailserver ist gespeichert") || !strings.Contains(saved, `value="smtp.example.de"`) || !strings.Contains(saved, "unverändert lassen") {
+		t.Fatalf("saved: %s", saved)
+	}
+}
+
+func TestEmailConfirmationAPI(t *testing.T) {
+	t.Parallel()
+	ts, _, _ := startServer(t)
+	user := newUser(t, ts.URL)
+	user.skipConfirm = true
+	var created accountBody
+	user.json(http.MethodPost, "/v1/accounts", map[string]string{
+		"email": "neu@example.de", "password": "geheimnis-1", "name": "Neu",
+	}, &created, http.StatusCreated)
+	user.json(http.MethodGet, "/v1/me", nil, nil, http.StatusUnauthorized)
+	user.json(http.MethodPost, "/v1/sessions", map[string]string{
+		"email": "neu@example.de", "password": "geheimnis-1",
+	}, nil, http.StatusForbidden)
+
+	token := confirmToken(t, ts.URL, "neu@example.de")
+	var confirmed accountBody
+	user.json(http.MethodPost, "/v1/confirmations", map[string]string{"token": token}, &confirmed, http.StatusOK)
+	if confirmed.ID != created.ID {
+		t.Fatalf("confirm %+v", confirmed)
+	}
+	user.json(http.MethodPost, "/v1/sessions", map[string]string{
+		"email": "neu@example.de", "password": "geheimnis-1",
+	}, nil, http.StatusOK)
+	user.json(http.MethodGet, "/v1/me", nil, nil, http.StatusOK)
+}
+
+func TestRegisterNeedsMail(t *testing.T) {
+	t.Parallel()
+	ts, srv, _ := startServerMail(t, false)
+	if _, err := srv.BootstrapAdmin(context.Background(), "leitung@example.de", "admin-passwort", "Plattform"); err != nil {
+		t.Fatal(err)
+	}
+	user := newUser(t, ts.URL)
+	user.json(http.MethodPost, "/v1/accounts", map[string]string{
+		"email": "ohne@example.de", "password": "geheimnis-1", "name": "Ohne",
+	}, nil, http.StatusServiceUnavailable)
+
+	admin := newBrowser(t, ts.URL)
+	login := admin.get("/", http.StatusOK)
+	_, home := admin.submit("/anmelden", login, map[string]string{
+		"email": "leitung@example.de", "password": "admin-passwort",
+	}, http.StatusOK)
+	_, saved := admin.submit("/mail", home, map[string]string{
+		"host": "127.0.0.1", "port": "1", "sender": "noreply@example.de", "tls_mode": "none",
+	}, http.StatusOK)
+	if !strings.Contains(saved, "Mailserver ist gespeichert") {
+		t.Fatalf("saved: %s", saved)
+	}
+	user.skipConfirm = true
+	user.json(http.MethodPost, "/v1/accounts", map[string]string{
+		"email": "ohne@example.de", "password": "geheimnis-1", "name": "Ohne",
+	}, nil, http.StatusInternalServerError)
+}
+
+func TestBrowserCustomerAddress(t *testing.T) {
+	t.Parallel()
+	ts, srv, _ := startServer(t)
+	if _, err := srv.BootstrapAdmin(context.Background(), "leitung@example.de", "admin-passwort", "Plattform"); err != nil {
+		t.Fatal(err)
+	}
+
+	admin := newBrowser(t, ts.URL)
+	login := admin.get("/", http.StatusOK)
+	_, home := admin.submit("/anmelden", login, map[string]string{
+		"email": "leitung@example.de", "password": "admin-passwort",
+	}, http.StatusOK)
+	loc, page := admin.submit("/kunden", home, map[string]string{
+		"name": "Bäckerei Süd", "email": "sued@example.de", "password": "kunden-passwort",
+	}, http.StatusOK)
+	base := strings.TrimSuffix(loc.Path, "/geraete")
+	if !strings.Contains(page, "Noch keine Adresse") {
+		t.Fatalf("empty address: %s", page)
+	}
+
+	_, bad := admin.submit(base+"/standort", page, map[string]string{
+		"address": "Rathausmarkt 1, Hamburg", "timezone": "Europe/Berlin",
+	}, http.StatusBadRequest)
+	if !strings.Contains(bad, "Standort fehlt") || !strings.Contains(bad, `id="place-konto" class="window place" open`) {
+		t.Fatalf("missing point: %s", bad)
+	}
+
+	placeURL, page := admin.submit(base+"/standort", page, map[string]string{
+		"address": "Rathausmarkt 1, Hamburg", "latitude": "53.550000", "longitude": "9.993000", "timezone": "Europe/Berlin",
+	}, http.StatusOK)
+	if !strings.Contains(placeURL.RawQuery, "hinweis=adresse") || !strings.Contains(page, "Adresse ist gespeichert") || !strings.Contains(page, "Rathausmarkt 1, Hamburg") {
+		t.Fatalf("admin address: %s\n%s", placeURL, page)
+	}
+
+	guest := newBrowser(t, ts.URL)
+	karte := guest.get("/karte", http.StatusOK)
+	for _, want := range []string{`data-title="Bäckerei Süd"`, `data-lat="53.550000"`, `data-lon="9.993000"`} {
+		if !strings.Contains(karte, want) {
+			t.Fatalf("missing %q in %s", want, karte)
+		}
+	}
+
+	customer := newBrowser(t, ts.URL)
+	login = customer.get("/", http.StatusOK)
+	_, own := customer.submit("/anmelden", login, map[string]string{
+		"email": "sued@example.de", "password": "kunden-passwort",
+	}, http.StatusOK)
+	if !strings.Contains(own, "Rathausmarkt 1, Hamburg") || !strings.Contains(own, `action="/standort"`) {
+		t.Fatalf("customer sees address: %s", own)
+	}
+	ownURL, own := customer.submit("/standort", own, map[string]string{
+		"address": "Jungfernstieg 1, Hamburg", "latitude": "53.553000", "longitude": "9.993000", "timezone": "Europe/Berlin",
+	}, http.StatusOK)
+	if ownURL.Path != "/geraete" || !strings.Contains(own, "Jungfernstieg 1, Hamburg") {
+		t.Fatalf("own address: %s\n%s", ownURL, own)
+	}
+
+	bilder := customer.get("/bilder", http.StatusOK)
+	if !strings.Contains(bilder, "Jungfernstieg 1, Hamburg") || !strings.Contains(bilder, `id="map-konto"`) {
+		t.Fatalf("address on images: %s", bilder)
+	}
+
+	karte = guest.get("/karte", http.StatusOK)
+	if !strings.Contains(karte, `data-lat="53.553000"`) || strings.Contains(karte, `data-lat="53.550000"`) {
+		t.Fatalf("moved pin: %s", karte)
 	}
 }
 

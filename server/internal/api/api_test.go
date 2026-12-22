@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1319,9 +1320,10 @@ type syncBody struct {
 }
 
 type userClient struct {
-	t    *testing.T
-	base string
-	http *http.Client
+	t           *testing.T
+	base        string
+	http        *http.Client
+	skipConfirm bool
 }
 
 func newUser(t *testing.T, base string) *userClient {
@@ -1333,9 +1335,21 @@ func newUser(t *testing.T, base string) *userClient {
 	return &userClient{t: t, base: base, http: &http.Client{Jar: jar}}
 }
 
+func (u *userClient) finishSignup(email, password string) {
+	u.t.Helper()
+	token := confirmToken(u.t, u.base, email)
+	u.do(http.MethodPost, "/v1/confirmations", map[string]string{"token": token}, http.StatusOK)
+	u.do(http.MethodPost, "/v1/sessions", map[string]string{"email": email, "password": password}, http.StatusOK)
+}
+
 func (u *userClient) json(method, p string, in any, out any, status int) {
 	u.t.Helper()
 	body := u.do(method, p, in, status)
+	if !u.skipConfirm && method == http.MethodPost && p == "/v1/accounts" && status == http.StatusCreated {
+		if creds, ok := in.(map[string]string); ok {
+			u.finishSignup(creds["email"], creds["password"])
+		}
+	}
 	if out == nil {
 		return
 	}
@@ -1511,7 +1525,43 @@ func start(t *testing.T) *httptest.Server {
 	return ts
 }
 
+type capturedMail struct {
+	To, Subject, Body string
+}
+
+type captureMailer struct {
+	mu   sync.Mutex
+	msgs []capturedMail
+}
+
+func (c *captureMailer) Ready() bool { return true }
+
+func (c *captureMailer) Send(to, subject, body string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.msgs = append(c.msgs, capturedMail{To: to, Subject: subject, Body: body})
+	return nil
+}
+
+func (c *captureMailer) lastTo(email string) capturedMail {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i := len(c.msgs) - 1; i >= 0; i-- {
+		if c.msgs[i].To == email {
+			return c.msgs[i]
+		}
+	}
+	return capturedMail{}
+}
+
+var testMailers sync.Map
+
 func startServer(t *testing.T) (*httptest.Server, *api.Server, string) {
+	t.Helper()
+	return startServerMail(t, true)
+}
+
+func startServerMail(t *testing.T, capture bool) (*httptest.Server, *api.Server, string) {
 	t.Helper()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "test.db"))
@@ -1520,9 +1570,44 @@ func startServer(t *testing.T) (*httptest.Server, *api.Server, string) {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	srv := api.New(st, dir)
+	if capture {
+		mailer := &captureMailer{}
+		srv.SetMailer(mailer)
+		ts := httptest.NewServer(srv.Handler())
+		srv.SetPublicURL(ts.URL)
+		testMailers.Store(ts.URL, mailer)
+		t.Cleanup(func() {
+			ts.Close()
+			testMailers.Delete(ts.URL)
+		})
+		return ts, srv, dir
+	}
 	ts := httptest.NewServer(srv.Handler())
+	srv.SetPublicURL(ts.URL)
 	t.Cleanup(ts.Close)
 	return ts, srv, dir
+}
+
+func confirmToken(t *testing.T, base, email string) string {
+	t.Helper()
+	raw, ok := testMailers.Load(base)
+	if !ok {
+		t.Fatal("kein Test-Mailer")
+	}
+	msg := raw.(*captureMailer).lastTo(email)
+	const mark = "token="
+	i := strings.Index(msg.Body, mark)
+	if i < 0 {
+		t.Fatalf("keine Bestätigungsmail für %s: %q", email, msg.Body)
+	}
+	token := msg.Body[i+len(mark):]
+	if n := strings.IndexAny(token, "\r\n "); n >= 0 {
+		token = token[:n]
+	}
+	if token == "" {
+		t.Fatalf("leeres Token in %q", msg.Body)
+	}
+	return token
 }
 
 func postHello(t *testing.T, base, id, secret string) int {

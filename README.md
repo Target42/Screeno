@@ -25,7 +25,9 @@ go run ./cmd/screeno
 
 Er hört auf `:8090`. Datenbank und Bilder liegen unter `server/data`. Unter Windows macht `scripts/start-server.bat` dasselbe.
 
-`SCREEN_ADMIN_EMAIL` und `SCREEN_ADMIN_PASSWORD` legen beim Start einen Administrator an, wenn noch keiner da ist. `SCREEN_ADMIN_NAME` setzt den Anzeigenamen, voreingestellt auf Plattform. `SCREEN_ADDR` ändert die Adresse, `SCREEN_DATA` das Datenverzeichnis und `SCREEN_DB` den Pfad der Datenbank.
+`SCREEN_ADMIN_EMAIL` und `SCREEN_ADMIN_PASSWORD` legen beim Start einen Administrator an, wenn noch keiner da ist. `SCREEN_ADMIN_NAME` setzt den Anzeigenamen, voreingestellt auf Plattform. `SCREEN_ADDR` ändert die Adresse, `SCREEN_DATA` das Datenverzeichnis und `SCREEN_DB` den Pfad der Datenbank. `SCREEN_PUBLIC_URL` ist die öffentliche Adresse für Links in Bestätigungsmails. Ohne sie nimmt der Server Host und Schema der Anfrage.
+
+Den Mailserver trägt der Administrator auf der Kundenseite ein. Ein Kunde, der sich selbst anlegt, bekommt eine Bestätigungsmail und kann sich erst danach anmelden. Konten, die die Plattform anlegt, gelten sofort als bestätigt.
 
 Tests laufen in `server/` mit `go test ./...`.
 

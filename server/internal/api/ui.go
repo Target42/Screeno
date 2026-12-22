@@ -14,6 +14,7 @@ import (
 
 	"screeno/server/internal/display"
 	"screeno/server/internal/domain"
+	"screeno/server/internal/mail"
 	"screeno/server/internal/schedule"
 	"screeno/server/internal/store"
 )
@@ -72,7 +73,22 @@ type page struct {
 	FormName       string
 	FormTitle      string
 	FormEmail      string
+	MailHost       string
+	MailPort       string
+	MailUsername   string
+	MailSender     string
+	MailTLS        string
+	MailPasswordOn bool
 	TitleAction    string
+	PlaceAction    string
+	AccountPlace   bool
+	AccountAddress string
+	AccountLat     string
+	AccountLon     string
+	AccountZone    string
+	AccountMapLat  string
+	AccountMapLon  string
+	AccountMapZoom string
 	Pins           []mapPin
 	Code           string
 	Action         string
@@ -111,10 +127,11 @@ type page struct {
 }
 
 type customerRow struct {
-	ID    string
-	Name  string
-	Title string
-	Email string
+	ID        string
+	Name      string
+	Title     string
+	Email     string
+	Confirmed bool
 }
 
 type deviceRow struct {
@@ -177,6 +194,86 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.render(w, r, http.StatusOK, page{Kind: "login", Title: "Anmelden", Notice: hint(r)})
+}
+
+func (s *Server) signUp(w http.ResponseWriter, r *http.Request) {
+	if !s.acceptForm(w, r) {
+		return
+	}
+	if _, err := s.currentAccount(r); err == nil {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+	n, err := s.store.AdminCount(r.Context())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if n == 0 {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+	email := normEmail(r.FormValue("email"))
+	name := strings.TrimSpace(r.FormValue("name"))
+	title := strings.TrimSpace(r.FormValue("title"))
+	password := r.FormValue("password")
+	if msg := accountProblems(email, password, name); msg != "" {
+		s.showLogin(w, r, msg, name, title, email, http.StatusBadRequest)
+		return
+	}
+	if title == "" {
+		title = name
+	} else if cleaned, msg := cleanTitle(title); msg != "" {
+		s.showLogin(w, r, msg, name, title, email, http.StatusBadRequest)
+		return
+	} else {
+		title = cleaned
+	}
+	if !s.mail().Ready() {
+		s.showLogin(w, r, "Mailversand ist nicht eingerichtet", name, title, email, http.StatusServiceUnavailable)
+		return
+	}
+	hash, err := hashPassword(password)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	acc, err := s.store.CreateAccount(r.Context(), email, hash, name, s.now())
+	if errors.Is(err, store.ErrEmailTaken) {
+		s.showLogin(w, r, "E-Mail ist bereits registriert", name, title, email, http.StatusConflict)
+		return
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if title != acc.Title {
+		if err := s.store.SetAccountTitle(r.Context(), acc.ID, title); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		acc.Title = title
+	}
+	if err := s.sendConfirm(r, acc); err != nil {
+		msg := "Bestätigungsmail ließ sich nicht senden"
+		if errors.Is(err, mail.ErrNotReady) {
+			msg = "Mailversand ist nicht eingerichtet"
+		}
+		s.showLogin(w, r, msg, name, title, email, http.StatusBadGateway)
+		return
+	}
+	s.render(w, r, http.StatusOK, page{
+		Kind: "login", Title: "Anmelden",
+		Notice:    "Bitte die E-Mail bestätigen. Wir haben einen Link an " + email + " geschickt.",
+		FormEmail: email,
+	})
+}
+
+func (s *Server) showLogin(w http.ResponseWriter, r *http.Request, errText, name, title, email string, status int) {
+	s.render(w, r, status, page{
+		Kind: "login", Title: "Anmelden", Error: errText,
+		FormName: name, FormTitle: title, FormEmail: email,
+	})
 }
 
 func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
@@ -243,6 +340,13 @@ func (s *Server) signIn(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		s.fail(w, r, err)
+		return
+	}
+	if !acc.EmailConfirmed {
+		s.render(w, r, http.StatusForbidden, page{
+			Kind: "login", Title: "Anmelden",
+			Error: "Bitte zuerst die E-Mail bestätigen", FormEmail: email,
+		})
 		return
 	}
 	if err := s.issueSession(w, r, acc.ID); err != nil {
@@ -373,6 +477,10 @@ func (s *Server) createCustomer(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, r, err)
 			return
 		}
+	}
+	if err := s.store.ConfirmAccount(r.Context(), acc.ID); err != nil {
+		s.fail(w, r, err)
+		return
 	}
 	http.Redirect(w, r, "/kunden/"+acc.ID+"/geraete?hinweis=konto", http.StatusSeeOther)
 }
@@ -654,11 +762,24 @@ func (s *Server) showCustomers(w http.ResponseWriter, r *http.Request, errText, 
 	}
 	rows := make([]customerRow, 0, len(list))
 	for _, acc := range list {
-		rows = append(rows, customerRow{ID: acc.ID, Name: acc.Name, Title: accountTitle(acc), Email: acc.Email})
+		rows = append(rows, customerRow{
+			ID: acc.ID, Name: acc.Name, Title: accountTitle(acc), Email: acc.Email, Confirmed: acc.EmailConfirmed,
+		})
+	}
+	cfg, err := s.store.MailSettings(r.Context())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	port := ""
+	if cfg.Port > 0 {
+		port = strconv.Itoa(cfg.Port)
 	}
 	s.render(w, r, status, page{
 		Kind: "customers", Title: "Kunden", Notice: hint(r), Error: errText,
 		FormName: name, FormTitle: title, FormEmail: email, Customers: rows,
+		MailHost: cfg.Host, MailPort: port, MailUsername: cfg.Username, MailSender: cfg.Sender,
+		MailTLS: cfg.TLSMode, MailPasswordOn: cfg.Password != "",
 	})
 }
 
@@ -693,6 +814,7 @@ func (s *Server) showDevicePage(w http.ResponseWriter, r *http.Request, owner st
 	deleteAction := "/loeschen"
 	adsAction := "/werbung"
 	titleAction := "/titel"
+	placeAction := "/standort"
 	menu := ""
 	if viewer, err := s.currentAccount(r); err == nil && viewer.Role == store.RoleAdmin {
 		action = "/kunden/" + owner.ID + "/koppeln"
@@ -700,13 +822,24 @@ func (s *Server) showDevicePage(w http.ResponseWriter, r *http.Request, owner st
 		deleteAction = "/kunden/" + owner.ID + "/loeschen"
 		adsAction = "/kunden/" + owner.ID + "/werbung"
 		titleAction = "/kunden/" + owner.ID + "/titel"
+		placeAction = "/kunden/" + owner.ID + "/standort"
 		menu = "/kunden/" + owner.ID
 	}
+	accountPlace := accountPlaceView(owner.Place)
 	s.render(w, r, status, page{
 		Kind: "devices", Title: accountTitle(owner), Notice: notice, Error: errText, Code: code, Action: action,
 		DeviceAction:   deviceAction,
 		DeleteAction:   deleteAction,
 		TitleAction:    titleAction,
+		PlaceAction:    placeAction,
+		AccountPlace:   accountPlace.Set,
+		AccountAddress: accountPlace.Address,
+		AccountLat:     accountPlace.Latitude,
+		AccountLon:     accountPlace.Longitude,
+		AccountZone:    accountPlace.Timezone,
+		AccountMapLat:  accountPlace.MapLat,
+		AccountMapLon:  accountPlace.MapLon,
+		AccountMapZoom: accountPlace.MapZoom,
 		Focus:          customerRow{ID: owner.ID, Name: owner.Name, Title: accountTitle(owner), Email: owner.Email},
 		Devices:        rows,
 		AdsAction:      adsAction,
@@ -1017,6 +1150,12 @@ func hint(r *http.Request) string {
 	switch r.URL.Query().Get("hinweis") {
 	case "konto":
 		return "Kundenkonto ist angelegt. Den Code vom Display hier eintragen."
+	case "registriert":
+		return "Konto ist angelegt."
+	case "bestaetigt":
+		return "E-Mail ist bestätigt. Jetzt anmelden."
+	case "mail":
+		return "Mailserver ist gespeichert."
 	case "konto-weg":
 		return "Kundenkonto ist gelöscht."
 	case "gekoppelt":
@@ -1025,6 +1164,8 @@ func hint(r *http.Request) string {
 		return "Name ist gespeichert."
 	case "titel":
 		return "Titel ist gespeichert."
+	case "adresse":
+		return "Adresse ist gespeichert."
 	case "rand":
 		return "Rand ist gespeichert."
 	case "ausrichtung":
