@@ -1,0 +1,10 @@
+#!/bin/sh
+set -e
+
+if [ -d /run/systemd/system ]; then
+  systemctl daemon-reload || true
+fi
+
+# Daten und das Benutzerkonto bleiben. Die Datenbank liegt unter /var/lib/screeno.
+
+exit 0

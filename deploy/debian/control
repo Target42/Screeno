@@ -1,0 +1,10 @@
+Package: screeno-server
+Version: @VERSION@
+Section: web
+Priority: optional
+Architecture: @ARCH@
+Depends: adduser, ca-certificates, ffmpeg
+Maintainer: Stephan Winter
+Description: Screeno-Server
+ Accounts, Medien, Pläne, Kopplung und die Oberfläche für die Displays.
+ Die Daten liegen unter /var/lib/screeno.

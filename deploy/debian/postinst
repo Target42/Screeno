@@ -1,0 +1,25 @@
+#!/bin/sh
+set -e
+
+install -d -m 0750 /var/lib/screeno
+if ! getent group screeno >/dev/null; then
+  addgroup --system screeno
+fi
+if ! getent passwd screeno >/dev/null; then
+  adduser --system --ingroup screeno --home /var/lib/screeno --no-create-home \
+    --shell /usr/sbin/nologin --gecos "Screeno Server" screeno
+fi
+chown screeno:screeno /var/lib/screeno
+chmod 0750 /var/lib/screeno
+if [ -f /etc/screeno/server.env ]; then
+  chown root:screeno /etc/screeno/server.env
+  chmod 0640 /etc/screeno/server.env
+fi
+
+if [ -d /run/systemd/system ]; then
+  systemctl daemon-reload
+  systemctl enable screeno.service
+  systemctl restart screeno.service
+fi
+
+exit 0
