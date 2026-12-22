@@ -10,7 +10,7 @@ Gedacht ist das für Läden, Cafés, Praxen, Vereine und ähnliche Betriebe: ein
 
 Ein Betrieb kann denselben Zugang auch ohne eigenen Bildschirm nutzen und nur in der Umgebung werben. Das Konto legt er auf der Webseite selbst an und bestätigt die E-Mail. Kauft er später einen Pi, hängt er ihn an dasselbe Konto.
 
-Was laufen soll, legt der Betrieb im Browser fest. Ein Beitrag ist ein Bild, eine kurze Bildfolge oder ein stummes Video. Dazu kommen Wochentage, Uhrzeiten und Zeiträume, zum Beispiel der Mittagstisch von 11 bis 13 Uhr, das Wochenende oder die Tage vor Weihnachten. Mehrere Bildschirme können denselben Ablauf teilen. Ein Betrieb kann Geräte an mehreren Orten betreiben, im Querformat oder hochkant. Passt ein Beitrag nicht auf den ganzen Schirm, bleiben schwarze Balken. Der Betrieb kann dort einen eigenen Satz einblenden und dazu einen QR-Code, den Gäste mit dem Handy öffnen.
+Was laufen soll, legt der Betrieb im Browser fest. Ein Beitrag ist ein Bild, eine kurze Bildfolge oder ein stummes Video. Dazu kommen Wochentage, Uhrzeiten und Zeiträume, zum Beispiel der Mittagstisch von 11 bis 13 Uhr, das Wochenende oder die Tage vor Weihnachten. Mehrere Bildschirme können denselben Ablauf teilen. Ein Betrieb kann Geräte an mehreren Orten betreiben, im Querformat oder hochkant. Passt ein Beitrag nicht auf den ganzen Schirm, füllt der Hintergrund die freie Fläche. Voreingestellt ist Schwarz. Der Betrieb kann dort einen eigenen Satz einblenden und dazu einen QR-Code, den Gäste mit dem Handy öffnen.
 
 ## Was auf dem Bildschirm zu sehen ist
 

@@ -7,6 +7,35 @@ import (
 	"time"
 )
 
+func TestSearchCustomers(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "search.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	if _, err := st.CreateAccount(ctx, "nord@example.de", "x", "Bäckerei Nord", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateAccount(ctx, "sued@example.de", "x", "Café Süd", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	list, total, err := st.SearchCustomers(ctx, "nord", 0, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 1 || len(list) != 1 || list[0].Email != "nord@example.de" {
+		t.Fatalf("search %+v total %d", list, total)
+	}
+	list, total, err = st.SearchCustomers(ctx, "", 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 2 || len(list) != 1 {
+		t.Fatalf("page %+v total %d", list, total)
+	}
+}
+
 func TestMailSettingsAndConfirmation(t *testing.T) {
 	st, err := Open(filepath.Join(t.TempDir(), "mail.db"))
 	if err != nil {

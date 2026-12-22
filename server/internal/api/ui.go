@@ -8,9 +8,11 @@ import (
 	"html/template"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"screeno/server/internal/display"
 	"screeno/server/internal/domain"
@@ -79,6 +81,14 @@ type page struct {
 	MailSender     string
 	MailTLS        string
 	MailPasswordOn bool
+	AdminNav       string
+	Query          string
+	QueryEscaped   string
+	Page           int
+	Pages          int
+	PrevPage       int
+	NextPage       int
+	Total          int
 	TitleAction    string
 	PlaceAction    string
 	AccountPlace   bool
@@ -93,6 +103,7 @@ type page struct {
 	Code           string
 	Action         string
 	DeviceAction   string
+	MarginAction   string
 	DeleteAction   string
 	Focus          customerRow
 	Customers      []customerRow
@@ -149,6 +160,7 @@ type deviceRow struct {
 	MarginMode   string
 	MarginText   string
 	MarginURL    string
+	MarginColor  string
 	MarginTextOn bool
 	MarginQROn   bool
 	Lage         string
@@ -193,7 +205,51 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 		s.render(w, r, http.StatusOK, page{Kind: "setup", Title: "Einrichtung"})
 		return
 	}
+	s.showLanding(w, r)
+}
+
+func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
+	if !s.guestAuthPage(w, r) {
+		return
+	}
 	s.render(w, r, http.StatusOK, page{Kind: "login", Title: "Anmelden", Notice: hint(r)})
+}
+
+func (s *Server) registerPage(w http.ResponseWriter, r *http.Request) {
+	if !s.guestAuthPage(w, r) {
+		return
+	}
+	s.render(w, r, http.StatusOK, page{Kind: "register", Title: "Konto anlegen", Notice: hint(r)})
+}
+
+func (s *Server) guestAuthPage(w http.ResponseWriter, r *http.Request) bool {
+	if acc, err := s.currentAccount(r); err == nil {
+		if acc.Role == store.RoleAdmin {
+			http.Redirect(w, r, "/", http.StatusSeeOther)
+			return false
+		}
+		http.Redirect(w, r, "/geraete", http.StatusSeeOther)
+		return false
+	}
+	n, err := s.store.AdminCount(r.Context())
+	if err != nil {
+		s.fail(w, r, err)
+		return false
+	}
+	if n == 0 {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return false
+	}
+	return true
+}
+
+func (s *Server) showLanding(w http.ResponseWriter, r *http.Request) {
+	pins, err := s.companyPins(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.render(w, r, http.StatusOK, page{Kind: "home", Title: "Screeno", Notice: hint(r), Pins: pins})
 }
 
 func (s *Server) signUp(w http.ResponseWriter, r *http.Request) {
@@ -218,19 +274,19 @@ func (s *Server) signUp(w http.ResponseWriter, r *http.Request) {
 	title := strings.TrimSpace(r.FormValue("title"))
 	password := r.FormValue("password")
 	if msg := accountProblems(email, password, name); msg != "" {
-		s.showLogin(w, r, msg, name, title, email, http.StatusBadRequest)
+		s.showRegister(w, r, msg, name, title, email, http.StatusBadRequest)
 		return
 	}
 	if title == "" {
 		title = name
 	} else if cleaned, msg := cleanTitle(title); msg != "" {
-		s.showLogin(w, r, msg, name, title, email, http.StatusBadRequest)
+		s.showRegister(w, r, msg, name, title, email, http.StatusBadRequest)
 		return
 	} else {
 		title = cleaned
 	}
 	if !s.mail().Ready() {
-		s.showLogin(w, r, "Mailversand ist nicht eingerichtet", name, title, email, http.StatusServiceUnavailable)
+		s.showRegister(w, r, "Mailversand ist nicht eingerichtet", name, title, email, http.StatusServiceUnavailable)
 		return
 	}
 	hash, err := hashPassword(password)
@@ -240,7 +296,7 @@ func (s *Server) signUp(w http.ResponseWriter, r *http.Request) {
 	}
 	acc, err := s.store.CreateAccount(r.Context(), email, hash, name, s.now())
 	if errors.Is(err, store.ErrEmailTaken) {
-		s.showLogin(w, r, "E-Mail ist bereits registriert", name, title, email, http.StatusConflict)
+		s.showRegister(w, r, "E-Mail ist bereits registriert", name, title, email, http.StatusConflict)
 		return
 	}
 	if err != nil {
@@ -259,7 +315,7 @@ func (s *Server) signUp(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, mail.ErrNotReady) {
 			msg = "Mailversand ist nicht eingerichtet"
 		}
-		s.showLogin(w, r, msg, name, title, email, http.StatusBadGateway)
+		s.showRegister(w, r, msg, name, title, email, http.StatusBadGateway)
 		return
 	}
 	s.render(w, r, http.StatusOK, page{
@@ -272,6 +328,13 @@ func (s *Server) signUp(w http.ResponseWriter, r *http.Request) {
 func (s *Server) showLogin(w http.ResponseWriter, r *http.Request, errText, name, title, email string, status int) {
 	s.render(w, r, status, page{
 		Kind: "login", Title: "Anmelden", Error: errText,
+		FormName: name, FormTitle: title, FormEmail: email,
+	})
+}
+
+func (s *Server) showRegister(w http.ResponseWriter, r *http.Request, errText, name, title, email string, status int) {
+	s.render(w, r, status, page{
+		Kind: "register", Title: "Konto anlegen", Error: errText,
 		FormName: name, FormTitle: title, FormEmail: email,
 	})
 }
@@ -396,7 +459,7 @@ func (s *Server) deleteOwnAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	clearCookie(w, sessionCookie)
 	clearCookie(w, csrfCookie)
-	http.Redirect(w, r, "/?hinweis=konto-weg", http.StatusSeeOther)
+	http.Redirect(w, r, "/anmelden?hinweis=konto-weg", http.StatusSeeOther)
 }
 
 func (s *Server) deleteCustomerAccount(w http.ResponseWriter, r *http.Request) {
@@ -588,7 +651,7 @@ func (s *Server) saveOwnDevice(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	s.saveDevice(w, r, acc, "/geraete")
+	s.saveDevice(w, r, acc, deviceFormBase(r, acc, false))
 }
 
 func (s *Server) saveCustomerDevice(w http.ResponseWriter, r *http.Request) {
@@ -602,7 +665,15 @@ func (s *Server) saveCustomerDevice(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.saveDevice(w, r, owner, "/kunden/"+owner.ID+"/geraete")
+	s.saveDevice(w, r, owner, deviceFormBase(r, owner, true))
+}
+
+func deviceFormBase(r *http.Request, owner store.Account, admin bool) string {
+	section := accountSection(r.URL.Path)
+	if admin {
+		return "/kunden/" + owner.ID + "/" + section
+	}
+	return "/" + section
 }
 
 func (s *Server) saveDevice(w http.ResponseWriter, r *http.Request, owner store.Account, base string) {
@@ -645,12 +716,12 @@ func (s *Server) saveDevice(w http.ResponseWriter, r *http.Request, owner store.
 		}
 		hintKey = "update"
 	case "margin":
-		mode, text, rawURL, msg := cleanMargin(r.FormValue("mode"), r.FormValue("text"), r.FormValue("url"))
+		mode, text, rawURL, color, msg := cleanMargin(r.FormValue("mode"), r.FormValue("text"), r.FormValue("url"), r.FormValue("color"))
 		if msg != "" {
 			s.showDevices(w, r, owner, "", msg, "", http.StatusBadRequest, nil)
 			return
 		}
-		err = s.store.SetDeviceMargin(r.Context(), owner.ID, deviceID, mode, text, rawURL)
+		err = s.store.SetDeviceMargin(r.Context(), owner.ID, deviceID, mode, text, rawURL, color)
 		hintKey = "rand"
 	case "orientation":
 		orient, edge, msg := parseLage(r.FormValue("lage"))
@@ -720,7 +791,7 @@ func (s *Server) finishPair(w http.ResponseWriter, r *http.Request, owner store.
 func (s *Server) adminOnly(w http.ResponseWriter, r *http.Request) (store.Account, bool) {
 	acc, err := s.currentAccount(r)
 	if err != nil {
-		http.Redirect(w, r, "/", http.StatusSeeOther)
+		http.Redirect(w, r, "/anmelden", http.StatusSeeOther)
 		return store.Account{}, false
 	}
 	if acc.Role != store.RoleAdmin {
@@ -754,11 +825,26 @@ func (s *Server) missingCustomer(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, http.StatusNotFound, page{Kind: "message", Title: "Kunde", Error: "Kunde nicht gefunden"})
 }
 
+const customerPageSize = 20
+
 func (s *Server) showCustomers(w http.ResponseWriter, r *http.Request, errText, name, title, email string, status int) {
-	list, err := s.store.Customers(r.Context())
+	query, pageNo := customerListQuery(r)
+	list, total, err := s.store.SearchCustomers(r.Context(), query, (pageNo-1)*customerPageSize, customerPageSize)
 	if err != nil {
 		s.fail(w, r, err)
 		return
+	}
+	pages := (total + customerPageSize - 1) / customerPageSize
+	if pages == 0 {
+		pages = 1
+	}
+	if pageNo > pages {
+		pageNo = pages
+		list, total, err = s.store.SearchCustomers(r.Context(), query, (pageNo-1)*customerPageSize, customerPageSize)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
 	}
 	rows := make([]customerRow, 0, len(list))
 	for _, acc := range list {
@@ -766,21 +852,31 @@ func (s *Server) showCustomers(w http.ResponseWriter, r *http.Request, errText, 
 			ID: acc.ID, Name: acc.Name, Title: accountTitle(acc), Email: acc.Email, Confirmed: acc.EmailConfirmed,
 		})
 	}
-	cfg, err := s.store.MailSettings(r.Context())
-	if err != nil {
-		s.fail(w, r, err)
-		return
+	prev, next := 0, 0
+	if pageNo > 1 {
+		prev = pageNo - 1
 	}
-	port := ""
-	if cfg.Port > 0 {
-		port = strconv.Itoa(cfg.Port)
+	if pageNo < pages {
+		next = pageNo + 1
 	}
 	s.render(w, r, status, page{
 		Kind: "customers", Title: "Kunden", Notice: hint(r), Error: errText,
 		FormName: name, FormTitle: title, FormEmail: email, Customers: rows,
-		MailHost: cfg.Host, MailPort: port, MailUsername: cfg.Username, MailSender: cfg.Sender,
-		MailTLS: cfg.TLSMode, MailPasswordOn: cfg.Password != "",
+		AdminNav: "kunden", Query: query, QueryEscaped: url.QueryEscape(query), Page: pageNo, Pages: pages,
+		PrevPage: prev, NextPage: next, Total: total,
 	})
+}
+
+func customerListQuery(r *http.Request) (string, int) {
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	if utf8.RuneCountInString(q) > 120 {
+		q = string([]rune(q)[:120])
+	}
+	pageNo := 1
+	if n, err := strconv.Atoi(r.URL.Query().Get("seite")); err == nil && n > 0 {
+		pageNo = n
+	}
+	return q, pageNo
 }
 
 func (s *Server) showDevices(w http.ResponseWriter, r *http.Request, owner store.Account, notice, errText, code string, status int, draft *adsDraft) {
@@ -811,6 +907,7 @@ func (s *Server) showDevicePage(w http.ResponseWriter, r *http.Request, owner st
 	}
 	action := "/koppeln"
 	deviceAction := "/geraete"
+	marginAction := "/rand"
 	deleteAction := "/loeschen"
 	adsAction := "/werbung"
 	titleAction := "/titel"
@@ -819,6 +916,7 @@ func (s *Server) showDevicePage(w http.ResponseWriter, r *http.Request, owner st
 	if viewer, err := s.currentAccount(r); err == nil && viewer.Role == store.RoleAdmin {
 		action = "/kunden/" + owner.ID + "/koppeln"
 		deviceAction = "/kunden/" + owner.ID + "/geraete"
+		marginAction = "/kunden/" + owner.ID + "/rand"
 		deleteAction = "/kunden/" + owner.ID + "/loeschen"
 		adsAction = "/kunden/" + owner.ID + "/werbung"
 		titleAction = "/kunden/" + owner.ID + "/titel"
@@ -829,6 +927,7 @@ func (s *Server) showDevicePage(w http.ResponseWriter, r *http.Request, owner st
 	s.render(w, r, status, page{
 		Kind: "devices", Title: accountTitle(owner), Notice: notice, Error: errText, Code: code, Action: action,
 		DeviceAction:   deviceAction,
+		MarginAction:   marginAction,
 		DeleteAction:   deleteAction,
 		TitleAction:    titleAction,
 		PlaceAction:    placeAction,
@@ -931,6 +1030,7 @@ func (s *Server) deviceRows(r *http.Request, accountID string) ([]deviceRow, err
 			MarginMode:   dev.MarginMode,
 			MarginText:   dev.MarginText,
 			MarginURL:    dev.MarginURL,
+			MarginColor:  marginColor(dev.MarginColor),
 			MarginTextOn: dev.MarginMode == "text",
 			MarginQROn:   dev.MarginMode == "qr",
 			Lage:         lageOf(dev),
@@ -1141,6 +1241,8 @@ func accountSection(path string) string {
 		return "spielplan"
 	case strings.HasSuffix(path, "/werbung"):
 		return "werbung"
+	case strings.HasSuffix(path, "/rand"):
+		return "rand"
 	default:
 		return "geraete"
 	}

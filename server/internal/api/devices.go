@@ -286,19 +286,20 @@ func (s *Server) putMargin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Mode string `json:"mode"`
-		Text string `json:"text"`
-		URL  string `json:"url"`
+		Mode  string `json:"mode"`
+		Text  string `json:"text"`
+		URL   string `json:"url"`
+		Color string `json:"color"`
 	}
 	if !decodeJSON(w, r, &body) {
 		return
 	}
-	mode, text, rawURL, msg := cleanMargin(body.Mode, body.Text, body.URL)
+	mode, text, rawURL, color, msg := cleanMargin(body.Mode, body.Text, body.URL, body.Color)
 	if msg != "" {
 		writeErr(w, http.StatusBadRequest, msg)
 		return
 	}
-	if err := s.store.SetDeviceMargin(r.Context(), acc.ID, deviceID, mode, text, rawURL); err != nil {
+	if err := s.store.SetDeviceMargin(r.Context(), acc.ID, deviceID, mode, text, rawURL, color); err != nil {
 		if !writeDeviceErr(w, err) {
 			internal(w, err)
 		}
@@ -460,41 +461,70 @@ const (
 	maxMarginURL  = 300
 )
 
-// cleanMargin prüft die Wahl für die freien Balken. Aus braucht weder Text noch Adresse.
-func cleanMargin(mode, text, rawURL string) (string, string, string, string) {
+// cleanMargin prüft Hintergrund, Text und QR. Aus braucht weder Text noch Adresse.
+func cleanMargin(mode, text, rawURL, color string) (string, string, string, string, string) {
 	mode = strings.TrimSpace(mode)
 	text = strings.Join(strings.Fields(text), " ")
 	rawURL = strings.TrimSpace(rawURL)
+	color, colorMsg := cleanMarginColor(color)
+	if colorMsg != "" {
+		return "", "", "", "", colorMsg
+	}
 	switch mode {
 	case "", marginOff:
-		return marginOff, text, rawURL, ""
+		return marginOff, text, rawURL, color, ""
 	case marginText, marginQR:
 	default:
-		return "", "", "", "Rand ist ungültig"
+		return "", "", "", "", "Rand ist ungültig"
 	}
 	if text == "" {
-		return "", "", "", "Text für den Rand fehlt"
+		return "", "", "", "", "Text für den Rand fehlt"
 	}
 	if utf8.RuneCountInString(text) > maxMarginText {
-		return "", "", "", "Text für den Rand ist zu lang"
+		return "", "", "", "", "Text für den Rand ist zu lang"
 	}
 	if mode == marginText {
-		return marginText, text, rawURL, ""
+		return marginText, text, rawURL, color, ""
 	}
 	if rawURL == "" {
-		return "", "", "", "Adresse für den QR-Code fehlt"
+		return "", "", "", "", "Adresse für den QR-Code fehlt"
 	}
 	if !strings.Contains(rawURL, "://") {
 		rawURL = "https://" + rawURL
 	}
 	parsed, err := url.Parse(rawURL)
 	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-		return "", "", "", "Adresse für den QR-Code ist ungültig"
+		return "", "", "", "", "Adresse für den QR-Code ist ungültig"
 	}
 	if utf8.RuneCountInString(rawURL) > maxMarginURL {
-		return "", "", "", "Adresse für den QR-Code ist zu lang"
+		return "", "", "", "", "Adresse für den QR-Code ist zu lang"
 	}
-	return marginQR, text, rawURL, ""
+	return marginQR, text, rawURL, color, ""
+}
+
+func marginColor(raw string) string {
+	color, msg := cleanMarginColor(raw)
+	if msg != "" {
+		return "#000000"
+	}
+	return color
+}
+
+func cleanMarginColor(raw string) (string, string) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "#000000", ""
+	}
+	if len(raw) == 7 && raw[0] == '#' {
+		for i := 1; i < 7; i++ {
+			c := raw[i]
+			if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
+				return "", "Hintergrundfarbe ist ungültig"
+			}
+		}
+		return strings.ToLower(raw), ""
+	}
+	return "", "Hintergrundfarbe ist ungültig"
 }
 
 func cleanDeviceLog(reason, text string) (string, string, string) {
@@ -580,15 +610,24 @@ func (s *Server) deviceState(dev store.Device) map[string]any {
 
 func putMargin(state map[string]any, dev store.Device) {
 	mode := dev.MarginMode
-	if mode != "text" && mode != "qr" {
-		return
+	color := dev.MarginColor
+	if color == "" {
+		color = "#000000"
 	}
-	if strings.TrimSpace(dev.MarginText) == "" {
+	text := strings.TrimSpace(dev.MarginText)
+	if mode != "text" && mode != "qr" {
+		mode = "off"
+	}
+	if mode != "off" && text == "" {
+		mode = "off"
+	}
+	if mode == "off" && color == "#000000" {
 		return
 	}
 	item := map[string]any{
-		"mode": mode,
-		"text": dev.MarginText,
+		"mode":  mode,
+		"text":  dev.MarginText,
+		"color": color,
 	}
 	if mode == "qr" && dev.MarginURL != "" {
 		item["url"] = dev.MarginURL
@@ -637,6 +676,7 @@ func deviceJSON(dev store.Device, suggestion place.Place) map[string]any {
 	item["margin_mode"] = dev.MarginMode
 	item["margin_text"] = dev.MarginText
 	item["margin_url"] = dev.MarginURL
+	item["margin_color"] = dev.MarginColor
 	item["log_upload"] = dev.LogUpload
 	return item
 }

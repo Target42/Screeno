@@ -51,14 +51,39 @@ func (s *Server) saveMail(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg, msg := readMailForm(r)
 	if msg != "" {
-		s.showCustomers(w, r, msg, "", "", "", http.StatusBadRequest)
+		s.showMailPage(w, r, msg, http.StatusBadRequest)
 		return
 	}
 	if err := s.store.SaveMailSettings(r.Context(), cfg); err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	http.Redirect(w, r, "/?hinweis=mail", http.StatusSeeOther)
+	http.Redirect(w, r, "/mail?hinweis=mail", http.StatusSeeOther)
+}
+
+func (s *Server) showMail(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.adminOnly(w, r); !ok {
+		return
+	}
+	s.showMailPage(w, r, "", http.StatusOK)
+}
+
+func (s *Server) showMailPage(w http.ResponseWriter, r *http.Request, errText string, status int) {
+	cfg, err := s.store.MailSettings(r.Context())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	port := ""
+	if cfg.Port > 0 {
+		port = strconv.Itoa(cfg.Port)
+	}
+	s.render(w, r, status, page{
+		Kind: "mail", Title: "Mailserver", Notice: hint(r), Error: errText,
+		AdminNav: "mail",
+		MailHost: cfg.Host, MailPort: port, MailUsername: cfg.Username, MailSender: cfg.Sender,
+		MailTLS: cfg.TLSMode, MailPasswordOn: cfg.Password != "",
+	})
 }
 
 func readMailForm(r *http.Request) (store.MailSettings, string) {
@@ -106,7 +131,7 @@ func (s *Server) confirmEmail(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	http.Redirect(w, r, "/?hinweis=bestaetigt", http.StatusSeeOther)
+	http.Redirect(w, r, "/anmelden?hinweis=bestaetigt", http.StatusSeeOther)
 }
 
 func (s *Server) confirmEmailAPI(w http.ResponseWriter, r *http.Request) {

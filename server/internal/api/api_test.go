@@ -703,9 +703,9 @@ func TestDeviceMargin(t *testing.T) {
 
 	var saved deviceView
 	user.json(http.MethodPut, "/v1/devices/"+dev.id+"/margin", map[string]string{
-		"mode": "qr", "text": "  Mittagstisch  11–14 Uhr ", "url": "cafe.example/karte",
+		"mode": "qr", "text": "  Mittagstisch  11–14 Uhr ", "url": "cafe.example/karte", "color": "#1F6B4A",
 	}, &saved, http.StatusOK)
-	if saved.MarginMode != "qr" || saved.MarginText != "Mittagstisch 11–14 Uhr" || saved.MarginURL != "https://cafe.example/karte" {
+	if saved.MarginMode != "qr" || saved.MarginText != "Mittagstisch 11–14 Uhr" || saved.MarginURL != "https://cafe.example/karte" || saved.MarginColor != "#1f6b4a" {
 		t.Fatalf("saved %+v", saved)
 	}
 
@@ -723,9 +723,10 @@ func TestDeviceMargin(t *testing.T) {
 
 	var playing struct {
 		Margin *struct {
-			Mode string `json:"mode"`
-			Text string `json:"text"`
-			URL  string `json:"url"`
+			Mode  string `json:"mode"`
+			Text  string `json:"text"`
+			URL   string `json:"url"`
+			Color string `json:"color"`
 		} `json:"margin"`
 		Loop []struct {
 			SourceWidth  int `json:"source_width"`
@@ -733,7 +734,7 @@ func TestDeviceMargin(t *testing.T) {
 		} `json:"loop"`
 	}
 	dev.json(http.MethodGet, "/v1/sync", nil, &playing, http.StatusOK)
-	if playing.Margin == nil || playing.Margin.Mode != "qr" || playing.Margin.Text != "Mittagstisch 11–14 Uhr" || playing.Margin.URL != "https://cafe.example/karte" {
+	if playing.Margin == nil || playing.Margin.Mode != "qr" || playing.Margin.Text != "Mittagstisch 11–14 Uhr" || playing.Margin.URL != "https://cafe.example/karte" || playing.Margin.Color != "#1f6b4a" {
 		t.Fatalf("sync margin %+v", playing.Margin)
 	}
 	if len(playing.Loop) != 1 || playing.Loop[0].SourceWidth != 30 || playing.Loop[0].SourceHeight != 60 {
@@ -1266,6 +1267,7 @@ type deviceView struct {
 	MarginMode      string     `json:"margin_mode"`
 	MarginText      string     `json:"margin_text"`
 	MarginURL       string     `json:"margin_url"`
+	MarginColor     string     `json:"margin_color"`
 	LogUpload       bool       `json:"log_upload"`
 }
 

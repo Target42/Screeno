@@ -127,6 +127,8 @@ pub struct SyncMargin {
     pub text: String,
     #[serde(default)]
     pub url: String,
+    #[serde(default)]
+    pub color: String,
 }
 
 /// `next_screen` lässt eine laufende Schleife stehen, wenn die neue zwar ankommt,

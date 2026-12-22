@@ -44,6 +44,7 @@ pub struct Target {
     pub rotation: i32,
     pub fit: Fit,
     pub pixels: Pixels,
+    pub pad: [u8; 3],
 }
 
 struct Slot {
@@ -410,7 +411,10 @@ fn filter_graph(src_w: u32, src_h: u32, target: Target) -> String {
             parts.push(format!(
                 "scale={vw}:{vh}:force_original_aspect_ratio=decrease:flags=fast_bilinear"
             ));
-            parts.push(format!("pad={vw}:{vh}:(ow-iw)/2:(oh-ih)/2:black"));
+            parts.push(format!(
+                "pad={vw}:{vh}:(ow-iw)/2:(oh-ih)/2:0x{:02x}{:02x}{:02x}",
+                target.pad[0], target.pad[1], target.pad[2]
+            ));
         } else {
             parts.push(format!("scale={vw}:{vh}:flags=fast_bilinear"));
         }
@@ -603,6 +607,7 @@ mod tests {
             rotation: 0,
             fit: Fit::Exact,
             pixels: Pixels::Rgb565,
+            pad: [0, 0, 0],
         };
         assert!(!wants_hardware(&info, screen));
         let same = Target {
@@ -611,6 +616,7 @@ mod tests {
             rotation: 0,
             fit: Fit::Exact,
             pixels: Pixels::Bgr0,
+            pad: [0, 0, 0],
         };
         assert!(wants_hardware(
             &Info {
@@ -639,6 +645,7 @@ mod tests {
             rotation: 0,
             fit: Fit::Exact,
             pixels: Pixels::Bgr0,
+            pad: [0, 0, 0],
         };
         assert_eq!(
             filter_graph(64, 64, exact),
@@ -662,14 +669,16 @@ mod tests {
             rotation: 90,
             fit: Fit::Contain,
             pixels: Pixels::Bgr0,
+            pad: [0, 0, 0],
         };
         assert_eq!(
             filter_graph(64, 64, turned),
-            "scale=1080:1920:force_original_aspect_ratio=decrease:flags=fast_bilinear,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black,setsar=1,transpose=1,format=bgr0"
+
+            "scale=1080:1920:force_original_aspect_ratio=decrease:flags=fast_bilinear,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:0x000000,setsar=1,transpose=1,format=bgr0"
         );
         assert_eq!(
             filter_graph(1920, 1080, Target { rotation: 270, ..turned }),
-            "scale=1080:1920:force_original_aspect_ratio=decrease:flags=fast_bilinear,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black,setsar=1,transpose=2,format=bgr0"
+            "scale=1080:1920:force_original_aspect_ratio=decrease:flags=fast_bilinear,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:0x000000,setsar=1,transpose=2,format=bgr0"
         );
         assert_eq!(
             filter_graph(1280, 720, Target { rotation: 180, fit: Fit::Exact, ..exact }),
@@ -722,6 +731,7 @@ mod tests {
                 rotation: 0,
                 fit: Fit::Exact,
                 pixels: Pixels::Bgr0,
+                pad: [0, 0, 0],
             },
         )
         .unwrap();

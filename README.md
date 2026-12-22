@@ -27,7 +27,7 @@ Er hört auf `:8090`. Datenbank und Bilder liegen unter `server/data`. Unter Win
 
 `SCREEN_ADMIN_EMAIL` und `SCREEN_ADMIN_PASSWORD` legen beim Start einen Administrator an, wenn noch keiner da ist. `SCREEN_ADMIN_NAME` setzt den Anzeigenamen, voreingestellt auf Plattform. `SCREEN_ADDR` ändert die Adresse, `SCREEN_DATA` das Datenverzeichnis und `SCREEN_DB` den Pfad der Datenbank. `SCREEN_PUBLIC_URL` ist die öffentliche Adresse für Links in Bestätigungsmails. Ohne sie nimmt der Server Host und Schema der Anfrage.
 
-Den Mailserver trägt der Administrator auf der Kundenseite ein. Ein Kunde, der sich selbst anlegt, bekommt eine Bestätigungsmail und kann sich erst danach anmelden. Konten, die die Plattform anlegt, gelten sofort als bestätigt.
+Ohne Anmeldung zeigt `/` die Startseite mit dem Konzept und der Karte im Umkreis von 10 km. Anmelden liegt unter `/anmelden`, Konto anlegen unter `/registrieren`. Administrator und Kunde melden sich auf derselben Seite mit E-Mail und Passwort an. Den Mailserver trägt der Administrator unter dem Menüpunkt Mailserver ein. Ein Kunde, der sich selbst anlegt, bekommt eine Bestätigungsmail und kann sich erst danach anmelden. Konten, die die Plattform anlegt, gelten sofort als bestätigt.
 
 Tests laufen in `server/` mit `go test ./...`.
 

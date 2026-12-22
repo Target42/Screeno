@@ -69,6 +69,7 @@ mod linux {
         };
         let mut generation = u64::MAX;
         let mut painted = Instant::now() - Duration::from_secs(2);
+        let mut backdrop_on = false;
         let mut pulse = crate::alive::Pulse::new(data);
         loop {
             pulse.tick();
@@ -77,17 +78,23 @@ mod linux {
             if show.generation() != generation || due {
                 let fit = show.video_fit();
                 if let Some((width, height, raw)) = show.video_bgr0() {
+                    if plane.is_some() && !backdrop_on {
+                        present_all(&mut screens, &show.backdrop())?;
+                        backdrop_on = true;
+                    }
                     let on_plane = plane.as_mut().is_some_and(|plane| {
                         plane.present(width, height, raw, fit, screen_w, screen_h)
                     });
                     if !on_plane && width == screen_w && height == screen_h {
                         present_bgr0_all(&mut screens, width, height, raw)?;
+                        backdrop_on = false;
                     }
                 } else {
                     if let Some(plane) = plane.as_mut() {
                         plane.hide();
                     }
                     present_all(&mut screens, show.frame())?;
+                    backdrop_on = false;
                 }
                 generation = show.generation();
                 painted = Instant::now();
@@ -195,6 +202,7 @@ mod linux {
         line_length: u32,
         xoffset: u32,
         yoffset: u32,
+        double: bool,
         red: Channel,
         green: Channel,
         blue: Channel,
@@ -240,7 +248,7 @@ mod linux {
                 (var.green.offset, var.green.length),
                 (var.blue.offset, var.blue.length),
             );
-            Ok(Self {
+            let mut fb = Self {
                 file,
                 width: var.xres,
                 height: var.yres,
@@ -248,6 +256,7 @@ mod linux {
                 line_length: fix.line_length,
                 xoffset: var.xoffset,
                 yoffset: var.yoffset,
+                double: false,
                 red: Channel {
                     offset: red.0,
                     length: red.1,
@@ -260,7 +269,71 @@ mod linux {
                     offset: blue.0,
                     length: blue.1,
                 },
-            })
+            };
+            fb.enable_double();
+            Ok(fb)
+        }
+
+        /// Zwei Seiten im Framebuffer. Gezeichnet wird auf die unsichtbare,
+        /// danach schaltet `FBIOPAN_DISPLAY` um. Ohne zweite Seite bleibt der
+        /// sichtbare Puffer, dann geht wenigstens das ganze Bild auf einmal raus.
+        fn enable_double(&mut self) {
+            let Ok(mut var) = var_info(self.file.as_raw_fd()) else {
+                return;
+            };
+            if var.yres_virtual < self.height.saturating_mul(2) {
+                var.yres_virtual = self.height.saturating_mul(2);
+                var.activate = 0;
+                if !ioctl(self.file.as_raw_fd(), FBIOSET_VSCREENINFO, &mut var) {
+                    return;
+                }
+                let Ok(next) = var_info(self.file.as_raw_fd()) else {
+                    return;
+                };
+                var = next;
+            }
+            let Ok(fix) = fix_info(self.file.as_raw_fd()) else {
+                return;
+            };
+            if var.xres != self.width
+                || var.yres != self.height
+                || var.yres_virtual < self.height.saturating_mul(2)
+                || fix.smem_len < fix.line_length.saturating_mul(var.yres_virtual)
+            {
+                return;
+            }
+            self.line_length = fix.line_length;
+            self.yoffset = var.yoffset;
+            self.double = true;
+            eprintln!(
+                "framebuffer doppelpuffer {}x{}",
+                self.width, self.height
+            );
+        }
+
+        fn draw_y(&self) -> u32 {
+            if self.double {
+                if self.yoffset == 0 {
+                    self.height
+                } else {
+                    0
+                }
+            } else {
+                self.yoffset
+            }
+        }
+
+        fn flip(&mut self) {
+            if self.double {
+                self.yoffset = self.draw_y();
+            }
+            self.wait_vsync();
+            self.pan();
+        }
+
+        fn wait_vsync(&self) {
+            let mut arg = 0u32;
+            let _ = ioctl(self.file.as_raw_fd(), FBIO_WAITFORVSYNC, &mut arg);
         }
 
         /// `bgr0` ist die Bytefolge Blau, Grün, Rot, unbenutzt. Passt das zum
@@ -286,7 +359,7 @@ mod linux {
                 return self.blit_packed(&bgr0[..src_bytes], 4);
             }
             let bytes_per_pixel = (self.bits / 8) as usize;
-            let mut row = vec![0u8; self.width as usize * bytes_per_pixel];
+            let mut packed = vec![0u8; self.width as usize * self.height as usize * bytes_per_pixel];
             for y in 0..self.height {
                 for x in 0..self.width {
                     let sx = ((u64::from(x) * u64::from(src_w)) / u64::from(self.width)) as u32;
@@ -295,36 +368,30 @@ mod linux {
                     let sy = sy.min(src_h - 1);
                     let i = ((sy * src_w + sx) * 4) as usize;
                     let pixel = [bgr0[i + 2], bgr0[i + 1], bgr0[i], 255];
-                    let packed = pack(pixel, self.red, self.green, self.blue);
-                    let at = x as usize * bytes_per_pixel;
+                    let value = pack(pixel, self.red, self.green, self.blue);
+                    let at = (y as usize * self.width as usize + x as usize) * bytes_per_pixel;
                     if bytes_per_pixel == 2 {
-                        row[at..at + 2].copy_from_slice(&(packed as u16).to_ne_bytes());
+                        packed[at..at + 2].copy_from_slice(&(value as u16).to_ne_bytes());
                     } else {
-                        row[at..at + 4].copy_from_slice(&packed.to_ne_bytes());
+                        packed[at..at + 4].copy_from_slice(&value.to_ne_bytes());
                     }
                 }
-                let offset = u64::from(y + self.yoffset) * u64::from(self.line_length)
-                    + u64::from(self.xoffset) * bytes_per_pixel as u64;
-                self.file
-                    .write_at(&row, offset)
-                    .map_err(|err| format!("Framebuffer: {err}"))?;
             }
-            let _ = self.file.flush();
-            self.pan();
-            Ok(())
+            self.blit_packed(&packed, bytes_per_pixel)
         }
 
         fn blit_packed(&mut self, raw: &[u8], bpp: usize) -> Result<(), String> {
             let row_bytes = self.width as usize * bpp;
+            let draw_y = self.draw_y();
             if self.xoffset == 0 && self.line_length as usize == row_bytes {
-                let start = u64::from(self.yoffset) * u64::from(self.line_length);
+                let start = u64::from(draw_y) * u64::from(self.line_length);
                 self.file
                     .write_at(raw, start)
                     .map_err(|err| format!("Framebuffer: {err}"))?;
             } else {
                 for y in 0..self.height as usize {
                     let row = &raw[y * row_bytes..(y + 1) * row_bytes];
-                    let offset = u64::from(y as u32 + self.yoffset) * u64::from(self.line_length)
+                    let offset = u64::from(y as u32 + draw_y) * u64::from(self.line_length)
                         + u64::from(self.xoffset) * bpp as u64;
                     self.file
                         .write_at(row, offset)
@@ -332,7 +399,7 @@ mod linux {
                 }
             }
             let _ = self.file.flush();
-            self.pan();
+            self.flip();
             Ok(())
         }
 
@@ -358,27 +425,20 @@ mod linux {
 
         fn present(&mut self, frame: &Rgba) -> Result<(), String> {
             let bytes_per_pixel = (self.bits / 8) as usize;
-            let mut row = vec![0u8; self.width as usize * bytes_per_pixel];
+            let mut packed = vec![0u8; self.width as usize * self.height as usize * bytes_per_pixel];
             for y in 0..self.height {
                 for x in 0..self.width {
                     let pixel = frame.sample(x, y, self.width, self.height);
-                    let packed = pack(pixel, self.red, self.green, self.blue);
-                    let at = x as usize * bytes_per_pixel;
+                    let value = pack(pixel, self.red, self.green, self.blue);
+                    let at = (y as usize * self.width as usize + x as usize) * bytes_per_pixel;
                     if bytes_per_pixel == 2 {
-                        row[at..at + 2].copy_from_slice(&(packed as u16).to_ne_bytes());
+                        packed[at..at + 2].copy_from_slice(&(value as u16).to_ne_bytes());
                     } else {
-                        row[at..at + 4].copy_from_slice(&packed.to_ne_bytes());
+                        packed[at..at + 4].copy_from_slice(&value.to_ne_bytes());
                     }
                 }
-                let offset = u64::from(y + self.yoffset) * u64::from(self.line_length)
-                    + u64::from(self.xoffset) * bytes_per_pixel as u64;
-                self.file
-                    .write_at(&row, offset)
-                    .map_err(|err| format!("Framebuffer: {err}"))?;
             }
-            let _ = self.file.flush();
-            self.pan();
-            Ok(())
+            self.blit_packed(&packed, bytes_per_pixel)
         }
 
         fn pan(&self) {
@@ -432,9 +492,13 @@ mod linux {
 #[cfg(target_os = "linux")]
 const FBIOGET_VSCREENINFO: u32 = 0x4600;
 #[cfg(target_os = "linux")]
+const FBIOSET_VSCREENINFO: u32 = 0x4601;
+#[cfg(target_os = "linux")]
 const FBIOGET_FSCREENINFO: u32 = 0x4602;
 #[cfg(target_os = "linux")]
 const FBIOPAN_DISPLAY: u32 = 0x4606;
+#[cfg(target_os = "linux")]
+const FBIO_WAITFORVSYNC: u32 = 0x4004_4620;
 
 /// Meldet der Treiber keine Farbkanäle, wäre jeder Pixel schwarz.
 /// Der Pi legt 32 Bit als XRGB und 16 Bit als RGB565.

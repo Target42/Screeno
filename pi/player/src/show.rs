@@ -171,6 +171,12 @@ impl Show {
         self.video_fit
     }
 
+    /// Fläche hinter einem Video, das die Anzeige selbst vergrößert.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn backdrop(&self) -> Rgba {
+        Rgba::solid(self.width, self.height, self.playback.margin.background())
+    }
+
     pub fn update(&mut self, data: &Path, now: Instant) {
         self.update_at(data, now, SystemTime::now());
     }
@@ -486,7 +492,7 @@ impl Show {
     }
 
     fn paint_video(&self, bytes: Vec<u8>, width: u32, height: u32) -> Vec<u8> {
-        if !self.playback.margin.active() {
+        if !self.playback.margin.active() && self.playback.margin.background() == [0, 0, 0, 255] {
             return bytes;
         }
         let mut frame = video_to_rgba(self.pixels, width, height, &bytes);
@@ -572,6 +578,7 @@ impl Show {
                         rotation: *rotation,
                         fit: *fit,
                         pixels: self.pixels,
+                        pad: self.playback.margin.pad_rgb(),
                     },
                 );
                 self.playing = Some(Playing {
@@ -1042,6 +1049,7 @@ mod tests {
             mode: screeno_device::MarginMode::Text,
             text: "Heute".into(),
             url: String::new(),
+            color: String::new(),
         };
         Playback::store(&dir.join(PLAYBACK_FILE), &playback).unwrap();
         let mut show = Show::new(400, 200);

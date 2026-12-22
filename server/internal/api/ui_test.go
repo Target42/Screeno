@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -175,8 +176,9 @@ func TestBrowserAdminCustomersAndPairing(t *testing.T) {
 		}
 	}
 
-	_, login := b.submit("/abmelden", paired, nil, http.StatusOK)
-	if strings.Contains(login, "Administrator anlegen") || strings.Contains(login, "Kundenkonto anlegen") || !strings.Contains(login, ">Anmelden<") || !strings.Contains(login, "Konto anlegen") {
+	_, _ = b.submit("/abmelden", paired, nil, http.StatusOK)
+	login := b.get("/anmelden", http.StatusOK)
+	if strings.Contains(login, "Administrator anlegen") || strings.Contains(login, "Kundenkonto anlegen") || strings.Contains(login, `action="/registrieren"`) || !strings.Contains(login, ">Anmelden<") || !strings.Contains(login, `href="/registrieren"`) {
 		t.Fatalf("login: %s", login)
 	}
 	_, wrong := b.submit("/anmelden", login, map[string]string{
@@ -610,7 +612,11 @@ func TestBrowserDeviceName(t *testing.T) {
 	if !strings.Contains(namedURL.RawQuery, "hinweis=name") || !strings.Contains(page, "Name ist gespeichert") || !strings.Contains(page, "Theke &amp; Bar") {
 		t.Fatalf("named: %s\n%s", namedURL, page)
 	}
-	if !strings.Contains(page, "Freie Balken") || !strings.Contains(page, "Schwarz lassen") || !strings.Contains(page, "Ausrichtung speichern") || !strings.Contains(page, "Quer, überkopf") || !strings.Contains(page, "Standort speichern") || !strings.Contains(page, `id="map-`+oldID+`"`) || !strings.Contains(page, `id="place-`+oldID+`"`) || !strings.Contains(page, "Bei Fehlern das Log hochladen") {
+	if strings.Contains(page, "Freie Balken") || !strings.Contains(page, "Ausrichtung speichern") || !strings.Contains(page, "Quer, überkopf") || !strings.Contains(page, "Standort speichern") || !strings.Contains(page, `id="map-`+oldID+`"`) || !strings.Contains(page, `id="place-`+oldID+`"`) || !strings.Contains(page, "Bei Fehlern das Log hochladen") {
+		t.Fatalf("device page: %s", page)
+	}
+	page = b.get("/rand", http.StatusOK)
+	if !strings.Contains(page, "Freie Balken") || !strings.Contains(page, "Nur Hintergrund") || !strings.Contains(page, `name="color"`) || !strings.Contains(page, `href="/rand"`) {
 		t.Fatalf("margin form: %s", page)
 	}
 	orientURL, page := b.submit("/geraete", page, map[string]string{
@@ -619,12 +625,13 @@ func TestBrowserDeviceName(t *testing.T) {
 	if !strings.Contains(orientURL.RawQuery, "hinweis=ausrichtung") || !strings.Contains(page, "Ausrichtung ist gespeichert") || !strings.Contains(page, "hochkant, linke Kante unten") || !strings.Contains(page, `value="portrait-left" selected`) {
 		t.Fatalf("orientation: %s\n%s", orientURL, page)
 	}
-	marginURL, page := b.submit("/geraete", page, map[string]string{
-		"op": "margin", "device_id": oldID, "mode": "qr", "text": "Mittagstisch 11–14 Uhr", "url": "https://cafe.example/karte",
+	marginURL, page := b.submit("/rand", page, map[string]string{
+		"op": "margin", "device_id": oldID, "mode": "qr", "text": "Mittagstisch 11–14 Uhr", "url": "https://cafe.example/karte", "color": "#1f6b4a",
 	}, http.StatusOK)
-	if !strings.Contains(marginURL.RawQuery, "hinweis=rand") || !strings.Contains(page, "Rand ist gespeichert") || !strings.Contains(page, "Mittagstisch 11–14 Uhr") || !strings.Contains(page, "https://cafe.example/karte") {
+	if !strings.Contains(marginURL.RawQuery, "hinweis=rand") || !strings.Contains(page, "Rand ist gespeichert") || !strings.Contains(page, "Mittagstisch 11–14 Uhr") || !strings.Contains(page, "https://cafe.example/karte") || !strings.Contains(page, `value="#1f6b4a"`) {
 		t.Fatalf("margin: %s\n%s", marginURL, page)
 	}
+	page = b.get("/geraete", http.StatusOK)
 	logURL, page := b.submit("/geraete", page, map[string]string{
 		"op": "logs", "device_id": oldID, "log_upload": "ja",
 	}, http.StatusOK)
@@ -1034,15 +1041,23 @@ func TestBrowserSelfRegister(t *testing.T) {
 	}
 
 	b := newBrowser(t, ts.URL)
-	login := b.get("/", http.StatusOK)
-	if !strings.Contains(login, ">Anmelden<") || !strings.Contains(login, "Konto anlegen") {
+	home := b.get("/", http.StatusOK)
+	if !strings.Contains(home, "Werbung und Hinweise aus der Umgebung") || !strings.Contains(home, "Umgebung, 10 km") || strings.Contains(home, "Konto anlegen</button>") {
+		t.Fatalf("landing: %s", home)
+	}
+	login := b.get("/anmelden", http.StatusOK)
+	if !strings.Contains(login, ">Anmelden<") || strings.Contains(login, `action="/registrieren"`) || !strings.Contains(login, "Administrator") {
 		t.Fatalf("login: %s", login)
 	}
+	register := b.get("/registrieren", http.StatusOK)
+	if !strings.Contains(register, ">Konto anlegen<") || strings.Contains(register, `action="/anmelden"`) {
+		t.Fatalf("register: %s", register)
+	}
 
-	_, short := b.submit("/registrieren", login, map[string]string{
+	_, short := b.submit("/registrieren", register, map[string]string{
 		"name": "Bäckerei West", "email": "west@example.de", "password": "kurz",
 	}, http.StatusBadRequest)
-	if !strings.Contains(short, "Passwort muss zwischen 8 und 72 Zeichen lang sein") || !strings.Contains(short, `value="Bäckerei West"`) {
+	if !strings.Contains(short, "Passwort muss zwischen 8 und 72 Zeichen lang sein") || !strings.Contains(short, `value="Bäckerei West"`) || !strings.Contains(short, `action="/registrieren"`) {
 		t.Fatalf("short password: %s", short)
 	}
 
@@ -1062,14 +1077,15 @@ func TestBrowserSelfRegister(t *testing.T) {
 
 	token := confirmToken(t, ts.URL, "west@example.de")
 	confirmed := b.get("/bestaetigen?token="+token, http.StatusOK)
-	if !strings.Contains(confirmed, "E-Mail ist bestätigt") {
+	if !strings.Contains(confirmed, "E-Mail ist bestätigt") || strings.Contains(confirmed, `action="/registrieren"`) {
 		t.Fatalf("confirmed: %s", confirmed)
 	}
 
-	_, taken := b.submit("/registrieren", confirmed, map[string]string{
+	register = b.get("/registrieren", http.StatusOK)
+	_, taken := b.submit("/registrieren", register, map[string]string{
 		"name": "Andere", "email": "west@example.de", "password": "kunden-passwort",
 	}, http.StatusConflict)
-	if !strings.Contains(taken, "E-Mail ist bereits registriert") || !strings.Contains(taken, `value="west@example.de"`) {
+	if !strings.Contains(taken, "E-Mail ist bereits registriert") || !strings.Contains(taken, `value="west@example.de"`) || !strings.Contains(taken, `action="/registrieren"`) {
 		t.Fatalf("taken: %s", taken)
 	}
 
@@ -1092,15 +1108,53 @@ func TestBrowserMailSettings(t *testing.T) {
 	_, home := admin.submit("/anmelden", login, map[string]string{
 		"email": "leitung@example.de", "password": "admin-passwort",
 	}, http.StatusOK)
-	if !strings.Contains(home, "Mailserver") || !strings.Contains(home, `action="/mail"`) {
-		t.Fatalf("mail form: %s", home)
+	if !strings.Contains(home, `href="/mail"`) || strings.Contains(home, `action="/mail"`) {
+		t.Fatalf("admin menu: %s", home)
 	}
-	_, saved := admin.submit("/mail", home, map[string]string{
+	mailPage := admin.get("/mail", http.StatusOK)
+	if !strings.Contains(mailPage, "Mailserver") || !strings.Contains(mailPage, `action="/mail"`) {
+		t.Fatalf("mail form: %s", mailPage)
+	}
+	_, saved := admin.submit("/mail", mailPage, map[string]string{
 		"host": "smtp.example.de", "port": "587", "username": "screeno",
 		"password": "geheim", "sender": "noreply@example.de", "tls_mode": "starttls",
 	}, http.StatusOK)
 	if !strings.Contains(saved, "Mailserver ist gespeichert") || !strings.Contains(saved, `value="smtp.example.de"`) || !strings.Contains(saved, "unverändert lassen") {
 		t.Fatalf("saved: %s", saved)
+	}
+}
+
+func TestBrowserCustomerSearchAndPages(t *testing.T) {
+	t.Parallel()
+	ts, srv, _ := startServer(t)
+	if _, err := srv.BootstrapAdmin(context.Background(), "leitung@example.de", "admin-passwort", "Plattform"); err != nil {
+		t.Fatal(err)
+	}
+	admin := newBrowser(t, ts.URL)
+	login := admin.get("/anmelden", http.StatusOK)
+	_, home := admin.submit("/anmelden", login, map[string]string{
+		"email": "leitung@example.de", "password": "admin-passwort",
+	}, http.StatusOK)
+	for i := 1; i <= 21; i++ {
+		n := strconv.Itoa(i)
+		_, home = admin.submit("/kunden", home, map[string]string{
+			"name": "Laden " + n, "email": "laden" + n + "@example.de", "password": "kunden-passwort",
+		}, http.StatusOK)
+		home = admin.get("/", http.StatusOK)
+	}
+	if !strings.Contains(home, "21 Konten") || !strings.Contains(home, "Seite 1 von 2") || !strings.Contains(home, "Weiter") {
+		t.Fatalf("page 1: %s", home)
+	}
+	page2 := admin.get("/?seite=2", http.StatusOK)
+	if !strings.Contains(page2, "Seite 2 von 2") || !strings.Contains(page2, "Zurück") {
+		t.Fatalf("page 2: %s", page2)
+	}
+	found := admin.get("/?q=Laden+21", http.StatusOK)
+	if !strings.Contains(found, "laden21@example.de") || strings.Contains(found, "laden1@example.de") || !strings.Contains(found, "1 Konten") {
+		t.Fatalf("search: %s", found)
+	}
+	if !strings.Contains(found, `href="/kunden/`) || !strings.Contains(found, "/geraete") {
+		t.Fatalf("account link: %s", found)
 	}
 }
 
@@ -1143,10 +1197,11 @@ func TestRegisterNeedsMail(t *testing.T) {
 
 	admin := newBrowser(t, ts.URL)
 	login := admin.get("/", http.StatusOK)
-	_, home := admin.submit("/anmelden", login, map[string]string{
+	_, _ = admin.submit("/anmelden", login, map[string]string{
 		"email": "leitung@example.de", "password": "admin-passwort",
 	}, http.StatusOK)
-	_, saved := admin.submit("/mail", home, map[string]string{
+	mailPage := admin.get("/mail", http.StatusOK)
+	_, saved := admin.submit("/mail", mailPage, map[string]string{
 		"host": "127.0.0.1", "port": "1", "sender": "noreply@example.de", "tls_mode": "none",
 	}, http.StatusOK)
 	if !strings.Contains(saved, "Mailserver ist gespeichert") {
@@ -1174,7 +1229,7 @@ func TestBrowserCustomerAddress(t *testing.T) {
 		"name": "Bäckerei Süd", "email": "sued@example.de", "password": "kunden-passwort",
 	}, http.StatusOK)
 	base := strings.TrimSuffix(loc.Path, "/geraete")
-	if !strings.Contains(page, "Noch keine Adresse") {
+	if !strings.Contains(page, "Noch keine Adresse") || !strings.Contains(page, "Du siehst das Konto dieses Kunden") {
 		t.Fatalf("empty address: %s", page)
 	}
 

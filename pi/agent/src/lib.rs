@@ -864,6 +864,7 @@ fn margin_from(margin: Option<&SyncMargin>) -> Margin {
         mode,
         text: margin.text.clone(),
         url: margin.url.clone(),
+        color: margin.color.clone(),
     }
 }
 

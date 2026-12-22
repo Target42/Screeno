@@ -7,7 +7,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{if .Title}}{{.Title}} · Screeno{{else}}Screeno{{end}}</title>
   <link rel="icon" href="/logo.svg" type="image/svg+xml">
-  {{if or (eq .Kind "map") (eq .Kind "devices")}}<link rel="stylesheet" href="/leaflet/leaflet.css">{{end}}
+  {{if or (eq .Kind "map") (eq .Kind "devices") (eq .Kind "home")}}<link rel="stylesheet" href="/leaflet/leaflet.css">{{end}}
   <style>
     :root {
       color-scheme: light;
@@ -43,7 +43,7 @@
     a { color: var(--accent); }
     .wrap { max-width: 40rem; margin: 0 auto; padding: 1.4rem 1.2rem 3rem; }
     .wrap.wide { max-width: none; }
-    .bar { display: flex; align-items: center; gap: 0.75rem; margin-bottom: 1.1rem; }
+    .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; margin-bottom: 1.1rem; }
     .brand {
       display: inline-flex;
       align-items: center;
@@ -224,6 +224,13 @@
       border-radius: 10px;
     }
     .map { height: 18rem; margin-top: 0.55rem; border: 1px solid var(--line); border-radius: 10px; }
+    .near-map { height: 22rem; margin-top: 0.7rem; border: 1px solid var(--line); border-radius: 10px; }
+    .pager { display: flex; flex-wrap: wrap; gap: 0.7rem; align-items: baseline; margin-top: 0.9rem; }
+    .guest-links { margin-left: auto; display: flex; gap: 0.8rem; }
+    .guest-links a[aria-current="page"] { font-weight: 650; color: var(--ink); text-decoration: none; }
+    table.list { width: 100%; border-collapse: collapse; margin-top: 0.7rem; }
+    table.list th, table.list td { text-align: left; padding: 0.4rem 0.35rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+    table.list th { font-size: 0.88rem; color: var(--muted); font-weight: 600; }
     body.map-page { overflow: hidden; }
     .public-map { position: fixed; inset: 0; }
     .library .bars { margin: 0.2rem 0 0; font-size: 0.88rem; }
@@ -273,7 +280,7 @@
   <div class="pin" hidden data-lat="{{.Lat}}" data-lon="{{.Lon}}" data-title="{{.Title}}"></div>
   {{end}}
   {{else}}
-  <div class="wrap{{if or (eq .Section "schleife") (eq .Section "spielplan")}} wide{{end}}">
+  <div class="wrap{{if or (eq .Kind "home") (eq .Section "schleife") (eq .Section "spielplan")}} wide{{end}}">
     <header class="bar">
       <a class="brand" href="/">
         <svg class="mark" viewBox="106 65 436 346" aria-hidden="true">
@@ -301,6 +308,17 @@
         {{template "csrf" .}}
         <button class="quiet" type="submit">Abmelden</button>
       </form>
+      {{else if or (eq .Kind "home") (eq .Kind "login") (eq .Kind "register")}}
+      <nav class="guest-links">
+        <a href="/anmelden"{{if eq .Kind "login"}} aria-current="page"{{end}}>Anmelden</a>
+        <a href="/registrieren"{{if eq .Kind "register"}} aria-current="page"{{end}}>Konto anlegen</a>
+      </nav>
+      {{end}}
+      {{if .IsAdmin}}
+      <nav class="menu" aria-label="Plattform">
+        <a href="/"{{if eq .AdminNav "kunden"}} aria-current="page"{{end}}>Kunden</a>
+        <a href="/mail"{{if eq .AdminNav "mail"}} aria-current="page"{{end}}>Mailserver</a>
+      </nav>
       {{end}}
     </header>
     <main>
@@ -321,7 +339,24 @@
       </script>
       {{else if and .Error (ne .Kind "message") (not .AdsDialog) (not .PlaceDialog)}}<p class="error">{{.Error}}</p>{{end}}
       {{if .Notice}}<p class="notice">{{.Notice}}</p>{{end}}
-      {{if eq .Kind "setup"}}
+      {{if eq .Kind "home"}}
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <section class="card">
+        <h1>Werbung und Hinweise aus der Umgebung</h1>
+        <p>Screeno spielt eigene Beiträge, lokale Hinweise und Werbung anderer Betriebe auf gewöhnlichen Bildschirmen. Am Schirm hängt ein Raspberry Pi. Der Betrieb pflegt die Inhalte im Browser.</p>
+        <p>Ein Konto braucht kein eigenes Display. Wer nur in der Umgebung werben will, legt das Konto hier an und bestätigt die E-Mail. Ein Pi kann später dazukommen.</p>
+        <p class="muted">Die meisten Plätze gehören dem Betrieb. Freie Stellen füllen zuerst passende fremde Spots, dann Wetter oder ein eigener Beitrag, sonst das Logo.</p>
+        <p><a href="/anmelden">Anmelden</a> · <a href="/registrieren">Konto anlegen</a> · <a href="/karte">Ganze Karte</a></p>
+      </section>
+      <section class="card">
+        <h2>Umgebung, 10 km</h2>
+        <p class="muted" id="near-status">Die Karte sucht den Standort und zeigt Betriebe im Umkreis von 10 km.</p>
+        <div id="umgebung" class="near-map" role="application" aria-label="Karte der Umgebung"></div>
+        {{range .Pins}}
+        <div class="pin" hidden data-lat="{{.Lat}}" data-lon="{{.Lon}}" data-title="{{.Title}}"></div>
+        {{end}}
+      </section>
+      {{else if eq .Kind "setup"}}
       <section class="card">
         <h1>Einrichtung</h1>
         <p class="muted">Beim ersten Start gibt es noch keinen Administrator. Dieses Konto legt die Kunden an und koppelt die Geräte.</p>
@@ -339,6 +374,7 @@
       {{else if eq .Kind "login"}}
       <section class="card">
         <h1>Anmelden</h1>
+        <p class="muted">Kunden und Administrator melden sich hier mit E-Mail und Passwort an.</p>
         <form method="post" action="/anmelden">
           {{template "csrf" .}}
           <label for="email">E-Mail</label>
@@ -347,6 +383,7 @@
           <input id="password" name="password" type="password" autocomplete="current-password" required>
           <button type="submit">Anmelden</button>
         </form>
+        <p class="muted">Noch kein Konto? <a href="/registrieren">Konto anlegen</a></p>
         <form method="post" action="/bestaetigung">
           {{template "csrf" .}}
           <p class="muted">Noch keine Bestätigung erhalten?</p>
@@ -355,13 +392,14 @@
           <button class="quiet" type="submit">Bestätigung erneut senden</button>
         </form>
       </section>
+      {{else if eq .Kind "register"}}
       <section class="card">
-        <h2>Konto anlegen</h2>
+        <h1>Konto anlegen</h1>
         <p class="muted">Damit kann der Betrieb werben oder später einen Pi koppeln. Nach dem Anlegen kommt eine Bestätigungsmail. Adresse und Gewerbe setzt er danach auf dem Konto.</p>
         <form method="post" action="/registrieren">
           {{template "csrf" .}}
           <label for="reg-name">Name</label>
-          <input id="reg-name" name="name" autocomplete="name" required value="{{.FormName}}">
+          <input id="reg-name" name="name" autocomplete="name" required value="{{.FormName}}" autofocus>
           <label for="reg-title">Titel</label>
           <input id="reg-title" name="title" maxlength="120" autocomplete="organization" value="{{.FormTitle}}" placeholder="Firmenname">
           <p class="muted">Der Titel steht auf der öffentlichen Karte. Bleibt das Feld leer, gilt der Name.</p>
@@ -371,18 +409,38 @@
           <input id="reg-password" name="password" type="password" autocomplete="new-password" required>
           <button type="submit">Konto anlegen</button>
         </form>
+        <p class="muted">Schon ein Konto? <a href="/anmelden">Anmelden</a></p>
       </section>
       {{else if eq .Kind "customers"}}
       <section class="card">
         <h1>Kunden</h1>
-        <p class="muted">Jedes Konto gehört einem Betrieb. Die Geräte hängen danach an diesem Konto. Der Titel steht auf der <a href="/karte">öffentlichen Karte</a>.</p>
-        <ul class="plain">
+        <p class="muted">Jedes Konto gehört einem Betrieb. Über den Titel öffnest du das Konto. Der Titel steht auf der <a href="/karte">öffentlichen Karte</a>.</p>
+        <form method="get" action="/" class="inline">
+          <label for="q">Suche <input id="q" name="q" value="{{.Query}}" placeholder="Name, Titel oder E-Mail"></label>
+          <button type="submit">Suchen</button>
+        </form>
+        <p class="muted">{{.Total}} Konten{{if .Query}} zu „{{.Query}}“{{end}}, Seite {{.Page}} von {{.Pages}}.</p>
+        <table class="list">
+          <thead><tr><th>Titel</th><th>Name</th><th>E-Mail</th><th>Stand</th></tr></thead>
+          <tbody>
           {{range .Customers}}
-          <li><a href="/kunden/{{.ID}}">{{.Title}}</a> <span class="muted">{{.Email}}</span>{{if not .Confirmed}} <span class="muted">unbestätigt</span>{{end}}</li>
+          <tr>
+            <td><a href="/kunden/{{.ID}}/geraete">{{.Title}}</a></td>
+            <td>{{.Name}}</td>
+            <td>{{.Email}}</td>
+            <td>{{if .Confirmed}}bestätigt{{else}}unbestätigt{{end}}</td>
+          </tr>
           {{else}}
-          <li class="muted">Noch kein Kundenkonto.</li>
+          <tr><td colspan="4" class="muted">{{if $.Query}}Kein Konto passt zur Suche.{{else}}Noch kein Kundenkonto.{{end}}</td></tr>
           {{end}}
-        </ul>
+          </tbody>
+        </table>
+        {{if gt .Pages 1}}
+        <p class="pager">
+          {{if .PrevPage}}<a href="/?q={{.QueryEscaped}}&seite={{.PrevPage}}">Zurück</a>{{end}}
+          {{if .NextPage}}<a href="/?q={{.QueryEscaped}}&seite={{.NextPage}}">Weiter</a>{{end}}
+        </p>
+        {{end}}
       </section>
       <section class="card">
         <h2>Neues Kundenkonto</h2>
@@ -400,8 +458,9 @@
           <button type="submit">Kundenkonto anlegen</button>
         </form>
       </section>
+      {{else if eq .Kind "mail"}}
       <section class="card">
-        <h2>Mailserver</h2>
+        <h1>Mailserver</h1>
         <p class="muted">Darüber geht die Bestätigungsmail, wenn sich ein Kunde selbst anlegt. Ohne diese Angaben bleibt die Selbstregistrierung zu.</p>
         <form method="post" action="/mail">
           {{template "csrf" .}}
@@ -426,7 +485,8 @@
       </section>
       {{else if eq .Kind "devices"}}
       <section class="card">
-        {{if .IsAdmin}}<p class="back"><a href="/">Alle Kunden</a></p>{{end}}
+        {{if .IsAdmin}}<p class="back"><a href="/">Alle Kunden</a></p>
+        <p class="muted">Du siehst das Konto dieses Kunden.</p>{{end}}
         <h1>{{.Focus.Title}}</h1>
         <p class="muted">{{.Focus.Name}} · {{.Focus.Email}}</p>
         <form method="post" action="{{.TitleAction}}">
@@ -473,6 +533,7 @@
           <a href="{{.MenuBase}}/schleife"{{if eq .Section "schleife"}} aria-current="page"{{end}}>Schleife</a>
           <a href="{{.MenuBase}}/spielplan"{{if eq .Section "spielplan"}} aria-current="page"{{end}}>Spielplan</a>
           <a href="{{.MenuBase}}/werbung"{{if eq .Section "werbung"}} aria-current="page"{{end}}>Werbung</a>
+          <a href="{{.MenuBase}}/rand"{{if eq .Section "rand"}} aria-current="page"{{end}}>Rand</a>
         </nav>
         <details class="day"{{if eq .Error "Bitte das Löschen bestätigen."}} open{{end}}>
           <summary>Konto löschen</summary>
@@ -781,6 +842,35 @@
           <button type="submit">Schleife anlegen</button>
         </form>
       </section>
+      {{else if eq .Section "rand"}}
+      <section class="card">
+        <h2>Rand</h2>
+        <p class="muted">Passt ein Spot nicht auf den ganzen Schirm, füllt die Hintergrundfarbe die freie Fläche. Text und QR-Code erscheinen nur, wenn der freie Streifen groß genug ist. Das Spotbild selbst bleibt frei. Den freien Rand jedes Bildes zeigt die Bilderseite.</p>
+        {{range .Devices}}
+        <article class="device">
+          <h3{{if not .Name}} class="muted"{{end}}>{{if .Name}}{{.Name}}{{else}}Ohne Namen{{end}}</h3>
+          <p class="muted meta">{{.Size}} · {{.Orientation}}</p>
+          <form method="post" action="{{$.MarginAction}}">
+            {{template "csrf" $}}
+            <input type="hidden" name="op" value="margin">
+            <input type="hidden" name="device_id" value="{{.ID}}">
+            <label for="margin-color-{{.ID}}">Hintergrund <input id="margin-color-{{.ID}}" type="color" name="color" value="{{.MarginColor}}"></label>
+            <label for="margin-mode-{{.ID}}">Freie Balken
+              <select id="margin-mode-{{.ID}}" name="mode">
+                <option value="off"{{if eq .MarginMode "off"}} selected{{end}}>Nur Hintergrund</option>
+                <option value="text"{{if .MarginTextOn}} selected{{end}}>Eigener Text</option>
+                <option value="qr"{{if .MarginQROn}} selected{{end}}>Text und QR-Code</option>
+              </select>
+            </label>
+            <label for="margin-text-{{.ID}}">Text <input id="margin-text-{{.ID}}" name="text" maxlength="80" autocomplete="off" value="{{.MarginText}}" placeholder="zum Beispiel Mittagstisch 11–14 Uhr"></label>
+            <label for="margin-url-{{.ID}}">Adresse für den QR-Code <input id="margin-url-{{.ID}}" name="url" maxlength="300" autocomplete="off" value="{{.MarginURL}}" placeholder="https://…"></label>
+            <button type="submit">Rand speichern</button>
+          </form>
+        </article>
+        {{else}}
+        <p class="muted">Noch kein Gerät an diesem Konto.</p>
+        {{end}}
+      </section>
       {{else if eq .Section "spielplan"}}
       <section class="card">
         <h2>Wochentage</h2>
@@ -914,22 +1004,6 @@
           {{end}}
           <form method="post" action="{{$.DeviceAction}}">
             {{template "csrf" $}}
-            <input type="hidden" name="op" value="margin">
-            <input type="hidden" name="device_id" value="{{.ID}}">
-            <label for="margin-mode-{{.ID}}">Freie Balken
-              <select id="margin-mode-{{.ID}}" name="mode">
-                <option value="off"{{if eq .MarginMode "off"}} selected{{end}}>Schwarz lassen</option>
-                <option value="text"{{if .MarginTextOn}} selected{{end}}>Eigener Text</option>
-                <option value="qr"{{if .MarginQROn}} selected{{end}}>Text und QR-Code</option>
-              </select>
-            </label>
-            <label for="margin-text-{{.ID}}">Text <input id="margin-text-{{.ID}}" name="text" maxlength="80" autocomplete="off" value="{{.MarginText}}" placeholder="zum Beispiel Mittagstisch 11–14 Uhr"></label>
-            <label for="margin-url-{{.ID}}">Adresse für den QR-Code <input id="margin-url-{{.ID}}" name="url" maxlength="300" autocomplete="off" value="{{.MarginURL}}" placeholder="https://…"></label>
-            <p class="muted">Erscheint nur, wenn um den Spot genug freier Rand bleibt. Das Spotbild selbst bleibt frei. Den freien Rand jedes Bildes zeigt die Bilderseite.</p>
-            <button type="submit">Rand speichern</button>
-          </form>
-          <form method="post" action="{{$.DeviceAction}}">
-            {{template "csrf" $}}
             <input type="hidden" name="op" value="logs">
             <input type="hidden" name="device_id" value="{{.ID}}">
             <label class="check"><input type="checkbox" name="log_upload" value="ja"{{if .LogUpload}} checked{{end}}> Bei Fehlern das Log hochladen</label>
@@ -991,7 +1065,69 @@
     </main>
   </div>
   {{end}}
-  {{if eq .Kind "map"}}
+  {{if eq .Kind "home"}}
+  <script src="/leaflet/leaflet.js"></script>
+  <script>
+    var map = L.map("umgebung");
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 19,
+      attribution: "&copy; OpenStreetMap contributors",
+      referrerPolicy: "strict-origin-when-cross-origin"
+    }).addTo(map);
+    var pins = [];
+    document.querySelectorAll(".pin").forEach(function (el) {
+      pins.push({
+        lat: parseFloat(el.getAttribute("data-lat")),
+        lon: parseFloat(el.getAttribute("data-lon")),
+        title: el.getAttribute("data-title") || ""
+      });
+    });
+    function meters(a, b, c, d) {
+      var r = 6371000;
+      var p1 = a * Math.PI / 180, p2 = c * Math.PI / 180;
+      var dp = (c - a) * Math.PI / 180, dl = (d - b) * Math.PI / 180;
+      var h = Math.sin(dp / 2) * Math.sin(dp / 2) + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) * Math.sin(dl / 2);
+      return 2 * r * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+    }
+    function showNear(lat, lon) {
+      map.setView([lat, lon], 12);
+      L.circle([lat, lon], { radius: 10000, color: "#1f6b4a", weight: 2, fillOpacity: 0.06 }).addTo(map);
+      var n = 0;
+      pins.forEach(function (pin) {
+        if (meters(lat, lon, pin.lat, pin.lon) > 10000) return;
+        n += 1;
+        var marker = L.marker([pin.lat, pin.lon]).addTo(map);
+        var label = document.createElement("span");
+        label.textContent = pin.title;
+        marker.bindTooltip(label, { permanent: true, direction: "top", offset: [0, -12] });
+      });
+      var status = document.getElementById("near-status");
+      if (status) status.textContent = n ? (n + (n === 1 ? " Betrieb" : " Betriebe") + " im Umkreis von 10 km.") : "Im Umkreis von 10 km ist noch kein Betrieb auf der Karte.";
+    }
+    function showAll() {
+      var bounds = [];
+      pins.forEach(function (pin) {
+        var marker = L.marker([pin.lat, pin.lon]).addTo(map);
+        var label = document.createElement("span");
+        label.textContent = pin.title;
+        marker.bindTooltip(label, { permanent: true, direction: "top", offset: [0, -12] });
+        bounds.push([pin.lat, pin.lon]);
+      });
+      if (bounds.length) map.fitBounds(bounds, { padding: [36, 36], maxZoom: 13 });
+      else map.setView([51.16, 10.45], 6);
+      var status = document.getElementById("near-status");
+      if (status) status.textContent = "Standort nicht verfügbar. Die Karte zeigt alle Betriebe.";
+    }
+    if (navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(function (pos) {
+        showNear(pos.coords.latitude, pos.coords.longitude);
+      }, showAll, { timeout: 8000, maximumAge: 300000 });
+    } else {
+      showAll();
+    }
+    setTimeout(function () { map.invalidateSize(); }, 0);
+  </script>
+  {{else if eq .Kind "map"}}
   <script src="/leaflet/leaflet.js"></script>
   <script>
     var map = L.map("firmenkarte");

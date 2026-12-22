@@ -23,7 +23,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const deviceCols = `id, secret, account_id, group_id, last_seen_at, paired_at, created_at, orientation, bottom_edge, address, latitude, longitude, timezone, screen_width, screen_height, software_version, board, software_built, name, disk_free_bytes, disk_total_bytes, image_count, video_count, margin_mode, margin_text, margin_url, log_upload`
+const deviceCols = `id, secret, account_id, group_id, last_seen_at, paired_at, created_at, orientation, bottom_edge, address, latitude, longitude, timezone, screen_width, screen_height, software_version, board, software_built, name, disk_free_bytes, disk_total_bytes, image_count, video_count, margin_mode, margin_text, margin_url, margin_color, log_upload`
 
 const accountCols = `id, email, name, title, role, created_at, address, latitude, longitude, timezone, email_confirmed`
 
@@ -120,9 +120,10 @@ type Device struct {
 	ImageCount *int64
 	VideoCount *int64
 	// MarginMode ist off, text oder qr. Der Player setzt Text und QR in die freien Balken.
-	MarginMode string
-	MarginText string
-	MarginURL  string
+	MarginMode  string
+	MarginText  string
+	MarginURL   string
+	MarginColor string
 	// LogUpload heißt, das Gerät schickt bei Fehlern einen Ausschnitt seines Logs.
 	LogUpload bool
 }
@@ -304,7 +305,30 @@ func migrate(db *sql.DB) error {
 			return err
 		}
 	}
+	if version < 18 {
+		if err := migrateV18(db); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func migrateV18(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmts := []string{
+		`ALTER TABLE devices ADD COLUMN margin_color TEXT NOT NULL DEFAULT '#000000'`,
+		`INSERT INTO schema_migrations (version) VALUES (18)`,
+	}
+	for _, stmt := range stmts {
+		if _, err := tx.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate v18: %w", err)
+		}
+	}
+	return tx.Commit()
 }
 
 func migrateV17(db *sql.DB) error {
@@ -1349,21 +1373,50 @@ func (s *Store) SetAccountTitle(ctx context.Context, accountID, title string) er
 
 // Customers listet die Kundenkonten, dem Namen nach.
 func (s *Store) Customers(ctx context.Context) ([]Account, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT `+accountCols+` FROM accounts WHERE role = ? ORDER BY name, email`, RoleCustomer)
+	list, _, err := s.SearchCustomers(ctx, "", 0, 0)
+	return list, err
+}
+
+// SearchCustomers sucht Kunden nach Name, Titel oder E-Mail.
+// limit 0 liefert alle Treffer. total ist die Trefferzahl vor Offset und Limit.
+func (s *Store) SearchCustomers(ctx context.Context, query string, offset, limit int) ([]Account, int, error) {
+	where := `role = ?`
+	args := []any{RoleCustomer}
+	if q := strings.TrimSpace(query); q != "" {
+		like := "%" + likeEscape(q) + "%"
+		where += ` AND (name LIKE ? ESCAPE '\' OR title LIKE ? ESCAPE '\' OR email LIKE ? ESCAPE '\')`
+		args = append(args, like, like, like)
+	}
+	var total int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM accounts WHERE `+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	sqlText := `SELECT ` + accountCols + ` FROM accounts WHERE ` + where + ` ORDER BY name, email`
+	if limit > 0 {
+		sqlText += ` LIMIT ? OFFSET ?`
+		args = append(args, limit, offset)
+	}
+	rows, err := s.db.QueryContext(ctx, sqlText, args...)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 	var out []Account
 	for rows.Next() {
 		acc, err := scanAccount(rows)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		out = append(out, acc)
 	}
-	return out, rows.Err()
+	return out, total, rows.Err()
+}
+
+func likeEscape(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, `%`, `\%`)
+	s = strings.ReplaceAll(s, `_`, `\_`)
+	return s
 }
 
 // AdminCount zählt die Administratorkonten.
@@ -1703,11 +1756,11 @@ func (s *Store) SetDeviceName(ctx context.Context, accountID, deviceID, name str
 	return tx.Commit()
 }
 
-// SetDeviceMargin setzt, was in den freien Balken eines Displays steht.
-func (s *Store) SetDeviceMargin(ctx context.Context, accountID, deviceID, mode, text, rawURL string) error {
+// SetDeviceMargin setzt Hintergrund, Text und QR eines Displays.
+func (s *Store) SetDeviceMargin(ctx context.Context, accountID, deviceID, mode, text, rawURL, color string) error {
 	res, err := s.db.ExecContext(ctx, `
-		UPDATE devices SET margin_mode = ?, margin_text = ?, margin_url = ?
-		WHERE id = ? AND account_id = ?`, mode, text, rawURL, deviceID, accountID)
+		UPDATE devices SET margin_mode = ?, margin_text = ?, margin_url = ?, margin_color = ?
+		WHERE id = ? AND account_id = ?`, mode, text, rawURL, color, deviceID, accountID)
 	if err != nil {
 		return err
 	}
@@ -1869,11 +1922,11 @@ func (s *Store) AdoptDevice(ctx context.Context, accountID, deviceID, fromID str
 		UPDATE devices
 		SET name = ?, group_id = ?, orientation = ?, bottom_edge = ?,
 		    address = ?, latitude = ?, longitude = ?, timezone = ?,
-		    margin_mode = ?, margin_text = ?, margin_url = ?, log_upload = ?
+		    margin_mode = ?, margin_text = ?, margin_url = ?, margin_color = ?, log_upload = ?
 		WHERE id = ? AND account_id = ?`,
 		source.Name, groupID, source.Orientation, edge,
 		address, latitude, longitude, timezone,
-		source.MarginMode, source.MarginText, source.MarginURL, boolInt(source.LogUpload), deviceID, accountID); err != nil {
+		source.MarginMode, source.MarginText, source.MarginURL, source.MarginColor, boolInt(source.LogUpload), deviceID, accountID); err != nil {
 		return Device{}, err
 	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM devices WHERE id = ? AND account_id = ?`, fromID, accountID)
@@ -2080,7 +2133,7 @@ func scanDevice(sc scanner) (Device, error) {
 	err := sc.Scan(&d.ID, &d.Secret, &account, &group, &last, &paired, &created,
 		&d.Orientation, &bottom, &address, &latitude, &longitude, &timezone,
 		&screenWidth, &screenHeight, &d.SoftwareVersion, &d.Board, &d.SoftwareBuilt, &d.Name,
-		&diskFree, &diskTotal, &imageCount, &videoCount, &d.MarginMode, &d.MarginText, &d.MarginURL,
+		&diskFree, &diskTotal, &imageCount, &videoCount, &d.MarginMode, &d.MarginText, &d.MarginURL, &d.MarginColor,
 		&logUpload)
 	if err != nil {
 		return Device{}, err
@@ -2100,6 +2153,9 @@ func scanDevice(sc scanner) (Device, error) {
 	}
 	if d.MarginMode == "" {
 		d.MarginMode = "off"
+	}
+	if d.MarginColor == "" {
+		d.MarginColor = "#000000"
 	}
 	if screenWidth.Valid {
 		d.ScreenWidth = int(screenWidth.Int64)

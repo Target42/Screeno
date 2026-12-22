@@ -132,7 +132,7 @@ pub fn compose_spot(
 ) -> Rgba {
     let rotation = normalize(rotation);
     let (vw, vh) = viewer_size(fb_w, fb_h, rotation);
-    let mut viewer = Rgba::black(vw, vh);
+    let mut viewer = Rgba::solid(vw, vh, margin.background());
     blit(&mut viewer, image, fit);
     let content = crate::margin::content_on_screen(
         image.width,
@@ -160,7 +160,7 @@ pub fn overlay_video(
     native: bool,
     margin: &crate::margin::Margin,
 ) {
-    if !margin.active() {
+    if !margin.active() && margin.background() == [0, 0, 0, 255] {
         return;
     }
     let rotation = normalize(rotation);
@@ -176,6 +176,7 @@ pub fn overlay_video(
             canvas_h,
             fit,
         );
+        fill_outside(frame, content, margin.background());
         crate::margin::paint_margin(frame, content, margin);
         return;
     }
@@ -189,6 +190,7 @@ pub fn overlay_video(
         viewer.height,
         fit,
     );
+    fill_outside(&mut viewer, content, margin.background());
     crate::margin::paint_margin(&mut viewer, content, margin);
     *frame = orient(viewer, rotation);
 }
@@ -288,6 +290,23 @@ fn rotate270(src: Rgba) -> Rgba {
         }
     }
     dst
+}
+
+fn fill_outside(frame: &mut Rgba, content: crate::margin::Rect, color: [u8; 4]) {
+    if color == [0, 0, 0, 255] {
+        return;
+    }
+    for y in 0..frame.height {
+        for x in 0..frame.width {
+            let inside = x >= content.x
+                && y >= content.y
+                && x < content.x.saturating_add(content.w)
+                && y < content.y.saturating_add(content.h);
+            if !inside {
+                frame.set(x, y, color);
+            }
+        }
+    }
 }
 
 fn blit(dst: &mut Rgba, src: &Rgba, fit: Fit) {

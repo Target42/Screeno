@@ -32,6 +32,8 @@ pub struct Margin {
     pub text: String,
     #[serde(default)]
     pub url: String,
+    #[serde(default)]
+    pub color: String,
 }
 
 impl Margin {
@@ -42,6 +44,39 @@ impl Margin {
             MarginMode::Qr => !self.text.trim().is_empty() && !self.url.trim().is_empty(),
         }
     }
+
+    pub fn background(&self) -> [u8; 4] {
+        parse_color(&self.color).unwrap_or(BLACK)
+    }
+
+    pub fn ink(&self) -> [u8; 4] {
+        let bg = self.background();
+        let y = (u32::from(bg[0]) * 299 + u32::from(bg[1]) * 587 + u32::from(bg[2]) * 114) / 1000;
+        if y >= 140 {
+            BLACK
+        } else {
+            WHITE
+        }
+    }
+
+    pub fn pad_rgb(&self) -> [u8; 3] {
+        let bg = self.background();
+        [bg[0], bg[1], bg[2]]
+    }
+}
+
+fn parse_color(raw: &str) -> Option<[u8; 4]> {
+    let raw = raw.trim();
+    if raw.len() != 7 || !raw.starts_with('#') {
+        return None;
+    }
+    let n = u32::from_str_radix(&raw[1..], 16).ok()?;
+    Some([
+        ((n >> 16) & 0xff) as u8,
+        ((n >> 8) & 0xff) as u8,
+        (n & 0xff) as u8,
+        255,
+    ])
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -202,6 +237,7 @@ fn paint_bar(viewer: &mut Rgba, bar: Rect, margin: &Margin, vertical: bool) {
         h: bar.h - pad * 2,
     };
     let want_qr = margin.mode == MarginMode::Qr;
+    let ink = margin.ink();
     let qr_side = if want_qr { qr_size(inner, vertical) } else { 0 };
     if vertical {
         let text_h = if qr_side > 0 {
@@ -218,6 +254,7 @@ fn paint_bar(viewer: &mut Rgba, bar: Rect, margin: &Margin, vertical: bool) {
                 h: text_h,
             },
             margin.text.trim(),
+            ink,
         );
         if qr_side > 0 {
             let qx = inner.x + inner.w.saturating_sub(qr_side) / 2;
@@ -240,6 +277,7 @@ fn paint_bar(viewer: &mut Rgba, bar: Rect, margin: &Margin, vertical: bool) {
             h: inner.h,
         },
         margin.text.trim(),
+        ink,
     );
     if qr_side > 0 {
         let qx = inner.x + inner.w.saturating_sub(qr_side);
@@ -293,7 +331,7 @@ fn draw_qr(viewer: &mut Rgba, x: u32, y: u32, side: u32, url: &str) {
     }
 }
 
-fn draw_text_block(viewer: &mut Rgba, area: Rect, text: &str) {
+fn draw_text_block(viewer: &mut Rgba, area: Rect, text: &str, ink: [u8; 4]) {
     if text.is_empty() || area.w < 8 || area.h < 8 {
         return;
     }
@@ -311,7 +349,7 @@ fn draw_text_block(viewer: &mut Rgba, area: Rect, text: &str) {
     let block_h = (lines.len() as f32 * line_h).min(area.h as f32);
     let mut y = area.y as f32 + (area.h as f32 - block_h) / 2.0;
     for line in lines {
-        draw_line(viewer, font, &line, size, area.x as f32, y, area.w as f32);
+        draw_line(viewer, font, &line, size, area.x as f32, y, area.w as f32, ink);
         y += line_h;
         if y > (area.y + area.h) as f32 {
             break;
@@ -341,7 +379,16 @@ fn wrap(font: &Font, text: &str, size: f32, max_w: f32) -> Vec<String> {
     lines
 }
 
-fn draw_line(viewer: &mut Rgba, font: &Font, line: &str, size: f32, x: f32, y: f32, max_w: f32) {
+fn draw_line(
+    viewer: &mut Rgba,
+    font: &Font,
+    line: &str,
+    size: f32,
+    x: f32,
+    y: f32,
+    max_w: f32,
+    ink: [u8; 4],
+) {
     let width = text_width(font, line, size);
     let mut cursor = x + ((max_w - width) / 2.0).max(0.0);
     let ascent = font
@@ -353,12 +400,12 @@ fn draw_line(viewer: &mut Rgba, font: &Font, line: &str, size: f32, x: f32, y: f
         let (metrics, bitmap) = font.rasterize(ch, size);
         let gx = cursor + metrics.xmin as f32;
         let gy = baseline - metrics.ymin as f32 - metrics.height as f32;
-        blit_glyph(viewer, &bitmap, metrics.width, metrics.height, gx, gy);
+        blit_glyph(viewer, &bitmap, metrics.width, metrics.height, gx, gy, ink);
         cursor += metrics.advance_width;
     }
 }
 
-fn blit_glyph(viewer: &mut Rgba, bitmap: &[u8], w: usize, h: usize, x: f32, y: f32) {
+fn blit_glyph(viewer: &mut Rgba, bitmap: &[u8], w: usize, h: usize, x: f32, y: f32, ink: [u8; 4]) {
     for row in 0..h {
         for col in 0..w {
             let alpha = bitmap[row * w + col];
@@ -376,7 +423,7 @@ fn blit_glyph(viewer: &mut Rgba, bitmap: &[u8], w: usize, h: usize, x: f32, y: f
                 continue;
             }
             let dst = viewer.pixel(px, py);
-            viewer.set(px, py, blend(dst, WHITE, alpha));
+            viewer.set(px, py, blend(dst, ink, alpha));
         }
     }
 }
@@ -430,6 +477,17 @@ mod tests {
     }
 
     #[test]
+    fn background_defaults_to_black() {
+        assert_eq!(Margin::default().background(), [0, 0, 0, 255]);
+        let margin = Margin {
+            color: "#1f6b4a".into(),
+            ..Margin::default()
+        };
+        assert_eq!(margin.background(), [0x1f, 0x6b, 0x4a, 255]);
+        assert_eq!(margin.ink(), [255, 255, 255, 255]);
+    }
+
+    #[test]
     fn full_hd_spot_has_no_side_bars() {
         let spot = letterbox(1920, 1080, 1920, 1080);
         assert_eq!((spot.x, spot.y, spot.w, spot.h), (0, 0, 1920, 1080));
@@ -447,6 +505,7 @@ mod tests {
             mode: MarginMode::Text,
             text: "Mittagstisch".into(),
             url: String::new(),
+            color: String::new(),
         };
         paint_margin(
             &mut frame,
@@ -472,6 +531,7 @@ mod tests {
             mode: MarginMode::Text,
             text: "Hallo".into(),
             url: String::new(),
+            color: String::new(),
         };
         paint_margin(
             &mut frame,
