@@ -121,12 +121,14 @@ impl Agent {
     pub(crate) fn settle_trial(&mut self) {
         if let Err(err) = self.finish_trial() {
             eprintln!("update: {err}");
+            self.remember_error(&format!("update: {err}"));
         }
     }
 
     pub(crate) fn follow_update(&mut self, offer: Option<&SyncUpdate>, timezone: &str) {
         if let Err(err) = self.take_update(offer, timezone) {
             eprintln!("update: {err}");
+            self.remember_error(&format!("update: {err}"));
         }
     }
 

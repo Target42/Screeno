@@ -48,6 +48,15 @@ const (
 
 	// SessionLifetime ist die Lebensdauer einer Kundenanmeldung.
 	SessionLifetime = 30 * 24 * time.Hour
+
+	// MaxDeviceLogBytes begrenzt ein hochgeladenes Geräte-Log.
+	MaxDeviceLogBytes = 256 << 10
+
+	// MaxDeviceLogReason begrenzt die kurze Fehlerzeile zum Log.
+	MaxDeviceLogReason = 200
+
+	// KeepDeviceLogs ist die Zahl der Logs, die je Gerät bleiben.
+	KeepDeviceLogs = 8
 )
 
 // SpotSeconds rundet die Videolänge auf volle Sekunden auf, innerhalb der Spotlänge.

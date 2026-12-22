@@ -135,6 +135,10 @@ type deviceRow struct {
 	MarginTextOn bool
 	MarginQROn   bool
 	Lage         string
+	LogUpload    bool
+	LogWhen      string
+	LogReason    string
+	LogText      string
 	PlaceSet     bool
 	Address      string
 	Latitude     string
@@ -548,6 +552,9 @@ func (s *Server) saveDevice(w http.ResponseWriter, r *http.Request, owner store.
 		}
 		err = s.store.SetDeviceOrientation(r.Context(), owner.ID, deviceID, orient, edge)
 		hintKey = "ausrichtung"
+	case "logs":
+		err = s.store.SetDeviceLogUpload(r.Context(), owner.ID, deviceID, r.FormValue("log_upload") == "ja")
+		hintKey = "logs"
 	case "location":
 		p, msg := parsePlaceForm(r.FormValue("address"), r.FormValue("latitude"), r.FormValue("longitude"), r.FormValue("timezone"))
 		if msg != "" {
@@ -794,6 +801,14 @@ func (s *Server) deviceRows(r *http.Request, accountID string) ([]deviceRow, err
 			MarginTextOn: dev.MarginMode == "text",
 			MarginQROn:   dev.MarginMode == "qr",
 			Lage:         lageOf(dev),
+			LogUpload:    dev.LogUpload,
+		}
+		if latest, err := s.store.LatestDeviceLog(r.Context(), dev.ID); err == nil {
+			row.LogWhen = latest.CreatedAt.In(schedule.Berlin()).Format("02.01.2006 15:04")
+			row.LogReason = latest.Reason
+			row.LogText = latest.Body
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return nil, err
 		}
 		fillPlace(&row, dev, suggestionFor(acc.Place, groups, dev.GroupID))
 		out = append(out, row)
@@ -1014,6 +1029,8 @@ func hint(r *http.Request) string {
 		return "Rand ist gespeichert."
 	case "ausrichtung":
 		return "Ausrichtung ist gespeichert."
+	case "logs":
+		return "Log-Upload ist gespeichert."
 	case "standort":
 		return "Standort ist gespeichert."
 	case "geloescht":

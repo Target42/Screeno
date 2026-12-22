@@ -172,3 +172,10 @@ func oneRow(res sql.Result) error {
 	}
 	return nil
 }
+
+func boolInt(on bool) int {
+	if on {
+		return 1
+	}
+	return 0
+}

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
@@ -11,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"screeno/server/internal/display"
+	"screeno/server/internal/domain"
 	"screeno/server/internal/pair"
 	"screeno/server/internal/place"
 	"screeno/server/internal/schedule"
@@ -305,6 +307,66 @@ func (s *Server) putMargin(w http.ResponseWriter, r *http.Request) {
 	s.writeDevice(w, r, acc, deviceID)
 }
 
+func (s *Server) putLogUpload(w http.ResponseWriter, r *http.Request) {
+	acc, ok := s.requireAccount(w, r)
+	if !ok {
+		return
+	}
+	deviceID, ok := devicePath(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		On bool `json:"on"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	if err := s.store.SetDeviceLogUpload(r.Context(), acc.ID, deviceID, body.On); err != nil {
+		if !writeDeviceErr(w, err) {
+			internal(w, err)
+		}
+		return
+	}
+	s.writeDevice(w, r, acc, deviceID)
+}
+
+func (s *Server) postDeviceLog(w http.ResponseWriter, r *http.Request) {
+	dev, ok := s.authenticateDevice(w, r)
+	if !ok {
+		return
+	}
+	if dev.AccountID == "" {
+		writeErr(w, http.StatusForbidden, "Gerät ist nicht gekoppelt")
+		return
+	}
+	if !dev.LogUpload {
+		writeErr(w, http.StatusForbidden, "Log-Upload ist aus")
+		return
+	}
+	var body struct {
+		Reason string `json:"reason"`
+		Text   string `json:"text"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, int64(domain.MaxDeviceLogBytes)+4096)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "Ungültige Eingabe")
+		return
+	}
+	reason, text, msg := cleanDeviceLog(body.Reason, body.Text)
+	if msg != "" {
+		writeErr(w, http.StatusBadRequest, msg)
+		return
+	}
+	if err := s.store.SaveDeviceLog(r.Context(), dev.ID, reason, text, s.now()); err != nil {
+		internal(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *Server) putDeviceName(w http.ResponseWriter, r *http.Request) {
 	acc, ok := s.requireAccount(w, r)
 	if !ok {
@@ -435,6 +497,25 @@ func cleanMargin(mode, text, rawURL string) (string, string, string, string) {
 	return marginQR, text, rawURL, ""
 }
 
+func cleanDeviceLog(reason, text string) (string, string, string) {
+	reason = strings.Join(strings.Fields(reason), " ")
+	text = strings.ReplaceAll(text, "\x00", "")
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return "", "", "Log fehlt"
+	}
+	if len(text) > domain.MaxDeviceLogBytes {
+		return "", "", "Log ist zu groß"
+	}
+	if !utf8.ValidString(text) || !utf8.ValidString(reason) {
+		return "", "", "Log ist ungültig"
+	}
+	if utf8.RuneCountInString(reason) > domain.MaxDeviceLogReason {
+		reason = string([]rune(reason)[:domain.MaxDeviceLogReason])
+	}
+	return reason, text, ""
+}
+
 // cleanDeviceName kürzt Leerzeichen. Ein leerer Name ist erlaubt und löscht die Bezeichnung.
 func cleanDeviceName(raw string) (string, string) {
 	name := strings.Join(strings.Fields(raw), " ")
@@ -492,6 +573,7 @@ func (s *Server) deviceState(dev store.Device) map[string]any {
 		return state
 	}
 	state["group_id"] = dev.GroupID
+	state["log_upload"] = dev.LogUpload
 	putMargin(state, dev)
 	return state
 }
@@ -555,6 +637,7 @@ func deviceJSON(dev store.Device, suggestion place.Place) map[string]any {
 	item["margin_mode"] = dev.MarginMode
 	item["margin_text"] = dev.MarginText
 	item["margin_url"] = dev.MarginURL
+	item["log_upload"] = dev.LogUpload
 	return item
 }
 

@@ -605,7 +605,7 @@ func TestBrowserDeviceName(t *testing.T) {
 	if !strings.Contains(namedURL.RawQuery, "hinweis=name") || !strings.Contains(page, "Name ist gespeichert") || !strings.Contains(page, "Theke &amp; Bar") {
 		t.Fatalf("named: %s\n%s", namedURL, page)
 	}
-	if !strings.Contains(page, "Freie Balken") || !strings.Contains(page, "Schwarz lassen") || !strings.Contains(page, "Ausrichtung speichern") || !strings.Contains(page, "Quer, überkopf") || !strings.Contains(page, "Standort speichern") || !strings.Contains(page, `id="map-`+oldID+`"`) || !strings.Contains(page, `id="place-`+oldID+`"`) {
+	if !strings.Contains(page, "Freie Balken") || !strings.Contains(page, "Schwarz lassen") || !strings.Contains(page, "Ausrichtung speichern") || !strings.Contains(page, "Quer, überkopf") || !strings.Contains(page, "Standort speichern") || !strings.Contains(page, `id="map-`+oldID+`"`) || !strings.Contains(page, `id="place-`+oldID+`"`) || !strings.Contains(page, "Bei Fehlern das Log hochladen") {
 		t.Fatalf("margin form: %s", page)
 	}
 	orientURL, page := b.submit("/geraete", page, map[string]string{
@@ -619,6 +619,19 @@ func TestBrowserDeviceName(t *testing.T) {
 	}, http.StatusOK)
 	if !strings.Contains(marginURL.RawQuery, "hinweis=rand") || !strings.Contains(page, "Rand ist gespeichert") || !strings.Contains(page, "Mittagstisch 11–14 Uhr") || !strings.Contains(page, "https://cafe.example/karte") {
 		t.Fatalf("margin: %s\n%s", marginURL, page)
+	}
+	logURL, page := b.submit("/geraete", page, map[string]string{
+		"op": "logs", "device_id": oldID, "log_upload": "ja",
+	}, http.StatusOK)
+	if !strings.Contains(logURL.RawQuery, "hinweis=logs") || !strings.Contains(page, "Log-Upload ist gespeichert") || !strings.Contains(page, `name="log_upload" value="ja" checked`) {
+		t.Fatalf("logs: %s\n%s", logURL, page)
+	}
+	old.json(http.MethodPost, "/v1/logs", map[string]string{
+		"reason": "player", "text": "bild fehlt",
+	}, nil, http.StatusNoContent)
+	page = b.get("/geraete", http.StatusOK)
+	if !strings.Contains(page, "Letztes Log") || !strings.Contains(page, "bild fehlt") || !strings.Contains(page, "player") {
+		t.Fatalf("uploaded log: %s", page)
 	}
 
 	newID, newSecret := testDevice(t)

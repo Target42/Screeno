@@ -29,6 +29,7 @@ use screeno_device::{
 /// Stand des Images. Der Build schreibt ihn nach `/usr/share/screeno/build.env`.
 const BUILD_ENV: &str = "/usr/share/screeno/build.env";
 
+mod logs;
 mod portal;
 mod software;
 mod update;
@@ -58,6 +59,10 @@ pub struct Config {
     /// `image_bytes` ist die Größe der Systempartition. 0 nimmt die entpackte Länge.
     pub image_bytes: u64,
     pub openssl: PathBuf,
+    /// journalctl auf dem Pi. Tests können eine Datei setzen.
+    pub journalctl: PathBuf,
+    /// Ist der Pfad gesetzt, liest der Agent das Log aus dieser Datei.
+    pub journal_file: PathBuf,
 }
 
 impl Config {
@@ -83,6 +88,8 @@ impl Config {
             reboot: true,
             image_bytes: update::SYSTEM_BYTES,
             openssl: PathBuf::from(env_or("SCREENO_OPENSSL", "openssl")),
+            journalctl: PathBuf::from(env_or("SCREENO_JOURNALCTL", "journalctl")),
+            journal_file: PathBuf::from(env_or("SCREENO_JOURNAL", "")),
         }
     }
 }
@@ -105,6 +112,10 @@ pub struct Agent {
     pending: Option<(Playback, Vec<String>)>,
     started: Instant,
     software: Software,
+    log_upload: bool,
+    log_dirty: bool,
+    log_notes: Vec<String>,
+    last_log_upload: Option<Instant>,
 }
 
 pub fn run() -> Result<(), String> {
@@ -112,6 +123,7 @@ pub fn run() -> Result<(), String> {
     loop {
         if let Err(err) = agent.tick() {
             eprintln!("abfrage: {err}");
+            agent.remember_error(&format!("abfrage: {err}"));
         }
         thread::sleep(agent.wait());
     }
@@ -153,6 +165,10 @@ impl Agent {
             pending: None,
             started: Instant::now(),
             software,
+            log_upload: false,
+            log_dirty: false,
+            log_notes: Vec::new(),
+            last_log_upload: None,
         };
         if agent.splash {
             agent.keep_splash()?;
@@ -319,9 +335,13 @@ impl Agent {
         let sync: SyncBody = serde_json::from_slice(&bytes).map_err(|e| format!("Antwort: {e}"))?;
         let update = sync.update.clone();
         let timezone = sync.timezone.clone();
-        self.apply(sync)?;
-        self.follow_update(update.as_ref(), &timezone);
-        Ok(())
+        self.log_upload = sync.paired && sync.log_upload;
+        let applied = self.apply(sync);
+        if applied.is_ok() {
+            self.follow_update(update.as_ref(), &timezone);
+        }
+        self.offer_log();
+        applied
     }
 
     fn apply(&mut self, sync: SyncBody) -> Result<(), String> {
@@ -331,6 +351,7 @@ impl Agent {
                 return Err("Serverzeit fehlt".into());
             }
             eprintln!("serverzeit unlesbar");
+            self.remember_error("serverzeit unlesbar");
         }
         self.rotation = rotation_of(sync.rotation_degrees);
         self.paired = Some(sync.paired);
@@ -366,6 +387,7 @@ impl Agent {
         for item in &sync.items {
             if media_stem(&item.url).is_none() {
                 eprintln!("medium übersprungen: {}", item.url);
+                self.remember_error(&format!("medium übersprungen: {}", item.url));
                 continue;
             }
             wanted += 1;
@@ -374,7 +396,10 @@ impl Agent {
                     stored += 1;
                     slides.push(slide_from(item, path));
                 }
-                Err(err) => eprintln!("medium {}: {err}", item.url),
+                Err(err) => {
+                    eprintln!("medium {}: {err}", item.url);
+                    self.remember_error(&format!("medium {}: {err}", item.url));
+                }
             }
         }
         self.complete = stored == wanted;
@@ -419,6 +444,7 @@ impl Agent {
         for item in schedule_items(&schedule) {
             if media_stem(&item.url).is_none() {
                 eprintln!("medium übersprungen: {}", item.url);
+                self.remember_error(&format!("medium übersprungen: {}", item.url));
                 continue;
             }
             wanted += 1;
@@ -431,7 +457,10 @@ impl Agent {
                     stored += 1;
                     paths.insert(item.url.clone(), path);
                 }
-                Err(err) => eprintln!("medium {}: {err}", item.url),
+                Err(err) => {
+                    eprintln!("medium {}: {err}", item.url);
+                    self.remember_error(&format!("medium {}: {err}", item.url));
+                }
             }
         }
         self.complete = stored == wanted;
@@ -502,7 +531,7 @@ impl Agent {
         Ok(())
     }
 
-    fn showing_loop(&self) -> bool {
+    fn showing_loop(&mut self) -> bool {
         match Playback::load(&self.cfg.data.join(PLAYBACK_FILE)) {
             Ok(Some(playback)) => {
                 matches!(playback.screen, Screen::Loop { .. } | Screen::Plan { .. })
@@ -510,6 +539,7 @@ impl Agent {
             Ok(None) => false,
             Err(err) => {
                 eprintln!("wiedergabe: {err}");
+                self.remember_error(&format!("wiedergabe: {err}"));
                 false
             }
         }
@@ -559,7 +589,7 @@ impl Agent {
         let result = match method {
             Method::Get => self.authed(self.http.get(&url)).call(),
             Method::Post => self
-                .mark(self.http.post(&url))
+                .authed(self.http.post(&url))
                 .send_json(body.unwrap_or(serde_json::Value::Null)),
         };
         match result {

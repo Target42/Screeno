@@ -124,6 +124,20 @@ func TestUpgradeFromV1KeepsStandardLoop(t *testing.T) {
 	if deviceName != 1 {
 		t.Fatal("device name column missing after upgrade")
 	}
+	var logUpload int
+	if err := st.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('devices') WHERE name = 'log_upload'`).Scan(&logUpload); err != nil {
+		t.Fatal(err)
+	}
+	if logUpload != 1 {
+		t.Fatal("log upload column missing after upgrade")
+	}
+	var logsTable int
+	if err := st.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'device_logs'`).Scan(&logsTable); err != nil {
+		t.Fatal(err)
+	}
+	if logsTable != 1 {
+		t.Fatal("device_logs table missing after upgrade")
+	}
 	var role string
 	if err := st.db.QueryRow(`SELECT role FROM accounts WHERE id = ?`, accountID).Scan(&role); err != nil {
 		t.Fatal(err)

@@ -740,6 +740,56 @@ func TestDeviceMargin(t *testing.T) {
 	}
 }
 
+func TestDeviceLogUpload(t *testing.T) {
+	t.Parallel()
+	ts := start(t)
+	user := newUser(t, ts.URL)
+	user.json(http.MethodPost, "/v1/accounts", map[string]string{
+		"email": "log@example.de", "password": "geheimnis-1", "name": "Log",
+	}, nil, http.StatusCreated)
+	dev := pairDevice(t, ts, user)
+
+	var syncOff struct {
+		LogUpload bool `json:"log_upload"`
+	}
+	dev.json(http.MethodGet, "/v1/sync", nil, &syncOff, http.StatusOK)
+	if syncOff.LogUpload {
+		t.Fatal("log upload should start off")
+	}
+
+	var denied struct {
+		Error string `json:"error"`
+	}
+	dev.json(http.MethodPost, "/v1/logs", map[string]string{
+		"reason": "player", "text": "bild fehlt",
+	}, &denied, http.StatusForbidden)
+	if denied.Error != "Log-Upload ist aus" {
+		t.Fatal(denied.Error)
+	}
+
+	var saved deviceView
+	user.json(http.MethodPut, "/v1/devices/"+dev.id+"/logs", map[string]bool{"on": true}, &saved, http.StatusOK)
+	if !saved.LogUpload {
+		t.Fatalf("saved %+v", saved)
+	}
+	dev.json(http.MethodGet, "/v1/sync", nil, &syncOff, http.StatusOK)
+	if !syncOff.LogUpload {
+		t.Fatal("sync should offer log upload")
+	}
+
+	dev.json(http.MethodPost, "/v1/logs", map[string]string{
+		"reason": "  player   fehlt  ", "text": "  bild a.png fehlt\n",
+	}, nil, http.StatusNoContent)
+
+	user.json(http.MethodPut, "/v1/devices/"+dev.id+"/logs", map[string]bool{"on": false}, &saved, http.StatusOK)
+	if saved.LogUpload {
+		t.Fatalf("still on %+v", saved)
+	}
+	dev.json(http.MethodPost, "/v1/logs", map[string]string{
+		"reason": "player", "text": "noch ein fehler",
+	}, &denied, http.StatusForbidden)
+}
+
 func setClock(srv *api.Server, at time.Time) {
 	srv.SetClock(func() time.Time { return at })
 }
@@ -1215,6 +1265,7 @@ type deviceView struct {
 	MarginMode      string     `json:"margin_mode"`
 	MarginText      string     `json:"margin_text"`
 	MarginURL       string     `json:"margin_url"`
+	LogUpload       bool       `json:"log_upload"`
 }
 
 type playBody struct {

@@ -23,7 +23,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const deviceCols = `id, secret, account_id, group_id, last_seen_at, paired_at, created_at, orientation, bottom_edge, address, latitude, longitude, timezone, screen_width, screen_height, software_version, board, software_built, name, disk_free_bytes, disk_total_bytes, image_count, video_count, margin_mode, margin_text, margin_url`
+const deviceCols = `id, secret, account_id, group_id, last_seen_at, paired_at, created_at, orientation, bottom_edge, address, latitude, longitude, timezone, screen_width, screen_height, software_version, board, software_built, name, disk_free_bytes, disk_total_bytes, image_count, video_count, margin_mode, margin_text, margin_url, log_upload`
 
 const accountCols = `id, email, name, title, role, created_at, address, latitude, longitude, timezone`
 
@@ -122,6 +122,17 @@ type Device struct {
 	MarginMode string
 	MarginText string
 	MarginURL  string
+	// LogUpload heißt, das Gerät schickt bei Fehlern einen Ausschnitt seines Logs.
+	LogUpload bool
+}
+
+// DeviceLog ist ein vom Gerät geschickter Log-Ausschnitt.
+type DeviceLog struct {
+	ID        string
+	DeviceID  string
+	CreatedAt time.Time
+	Reason    string
+	Body      string
 }
 
 // Media ist ein gespeichertes Bild oder Video. PortraitPath ist leer, wenn es keine Hochkantfassung gibt.
@@ -282,7 +293,38 @@ func migrate(db *sql.DB) error {
 			return err
 		}
 	}
+	if version < 16 {
+		if err := migrateV16(db); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func migrateV16(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmts := []string{
+		`ALTER TABLE devices ADD COLUMN log_upload INTEGER NOT NULL DEFAULT 0`,
+		`CREATE TABLE device_logs (
+		  id TEXT PRIMARY KEY,
+		  device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+		  created_at INTEGER NOT NULL,
+		  reason TEXT NOT NULL DEFAULT '',
+		  body TEXT NOT NULL
+		)`,
+		`CREATE INDEX idx_device_logs_device ON device_logs (device_id, created_at)`,
+		`INSERT INTO schema_migrations (version) VALUES (16)`,
+	}
+	for _, stmt := range stmts {
+		if _, err := tx.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate v16: %w", err)
+		}
+	}
+	return tx.Commit()
 }
 
 func migrateV15(db *sql.DB) error {
@@ -1633,6 +1675,64 @@ func (s *Store) SetDeviceMargin(ctx context.Context, accountID, deviceID, mode, 
 	return oneRow(res)
 }
 
+// SetDeviceLogUpload schaltet den automatischen Log-Upload eines Geräts.
+func (s *Store) SetDeviceLogUpload(ctx context.Context, accountID, deviceID string, on bool) error {
+	flag := 0
+	if on {
+		flag = 1
+	}
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE devices SET log_upload = ? WHERE id = ? AND account_id = ?`, flag, deviceID, accountID)
+	if err != nil {
+		return err
+	}
+	return oneRow(res)
+}
+
+// SaveDeviceLog legt einen Log-Ausschnitt ab und behält nur die jüngsten Einträge.
+func (s *Store) SaveDeviceLog(ctx context.Context, deviceID, reason, body string, now time.Time) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO device_logs (id, device_id, created_at, reason, body) VALUES (?, ?, ?, ?, ?)`,
+		newID(), deviceID, millis(now), reason, body); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM device_logs
+		WHERE device_id = ? AND id NOT IN (
+			SELECT id FROM (
+				SELECT id FROM device_logs WHERE device_id = ? ORDER BY created_at DESC, id DESC LIMIT ?
+			)
+		)`, deviceID, deviceID, domain.KeepDeviceLogs); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// LatestDeviceLog ist der jüngste Log-Ausschnitt des Geräts.
+func (s *Store) LatestDeviceLog(ctx context.Context, deviceID string) (DeviceLog, error) {
+	var log DeviceLog
+	var created int64
+	err := s.db.QueryRowContext(ctx, `
+		SELECT id, device_id, created_at, reason, body
+		FROM device_logs
+		WHERE device_id = ?
+		ORDER BY created_at DESC, id DESC
+		LIMIT 1`, deviceID).Scan(&log.ID, &log.DeviceID, &created, &log.Reason, &log.Body)
+	if errors.Is(err, sql.ErrNoRows) {
+		return DeviceLog{}, ErrNotFound
+	}
+	if err != nil {
+		return DeviceLog{}, err
+	}
+	log.CreatedAt = fromMillis(created)
+	return log, nil
+}
+
 // DeleteCustomer entfernt ein Kundenkonto mit Geräten, Bildern, Schleifen und Sitzungen.
 // Ein Administratorkonto bleibt. Die Bilddateien löscht der Aufrufer danach aus dem Kundenordner.
 func (s *Store) DeleteCustomer(ctx context.Context, accountID string) error {
@@ -1729,11 +1829,11 @@ func (s *Store) AdoptDevice(ctx context.Context, accountID, deviceID, fromID str
 		UPDATE devices
 		SET name = ?, group_id = ?, orientation = ?, bottom_edge = ?,
 		    address = ?, latitude = ?, longitude = ?, timezone = ?,
-		    margin_mode = ?, margin_text = ?, margin_url = ?
+		    margin_mode = ?, margin_text = ?, margin_url = ?, log_upload = ?
 		WHERE id = ? AND account_id = ?`,
 		source.Name, groupID, source.Orientation, edge,
 		address, latitude, longitude, timezone,
-		source.MarginMode, source.MarginText, source.MarginURL, deviceID, accountID); err != nil {
+		source.MarginMode, source.MarginText, source.MarginURL, boolInt(source.LogUpload), deviceID, accountID); err != nil {
 		return Device{}, err
 	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM devices WHERE id = ? AND account_id = ?`, fromID, accountID)
@@ -1934,10 +2034,12 @@ func scanDevice(sc scanner) (Device, error) {
 	var paired sql.NullInt64
 	var screenWidth, screenHeight sql.NullInt64
 	var diskFree, diskTotal, imageCount, videoCount sql.NullInt64
+	var logUpload int
 	err := sc.Scan(&d.ID, &d.Secret, &account, &group, &last, &paired, &created,
 		&d.Orientation, &bottom, &address, &latitude, &longitude, &timezone,
 		&screenWidth, &screenHeight, &d.SoftwareVersion, &d.Board, &d.SoftwareBuilt, &d.Name,
-		&diskFree, &diskTotal, &imageCount, &videoCount, &d.MarginMode, &d.MarginText, &d.MarginURL)
+		&diskFree, &diskTotal, &imageCount, &videoCount, &d.MarginMode, &d.MarginText, &d.MarginURL,
+		&logUpload)
 	if err != nil {
 		return Device{}, err
 	}
@@ -1967,6 +2069,7 @@ func scanDevice(sc scanner) (Device, error) {
 	d.DiskTotal = int64Ptr(diskTotal)
 	d.ImageCount = int64Ptr(imageCount)
 	d.VideoCount = int64Ptr(videoCount)
+	d.LogUpload = logUpload != 0
 	return d, nil
 }
 

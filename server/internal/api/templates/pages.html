@@ -210,6 +210,19 @@
     article.device details { margin-top: 0.7rem; }
     article.device details summary { cursor: pointer; }
     .card article.device > form button { margin-top: 0.7rem; }
+    pre.device-log {
+      max-height: 16rem;
+      overflow: auto;
+      margin: 0.55rem 0 0;
+      padding: 0.65rem 0.75rem;
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-size: 0.82rem;
+      line-height: 1.35;
+      background: #f6f3ee;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+    }
     .map { height: 18rem; margin-top: 0.55rem; border: 1px solid var(--line); border-radius: 10px; }
     body.map-page { overflow: hidden; }
     .public-map { position: fixed; inset: 0; }
@@ -835,6 +848,20 @@
             <p class="muted">Erscheint nur, wenn um den Spot genug freier Rand bleibt. Das Spotbild selbst bleibt frei. Den freien Rand jedes Bildes zeigt die Bilderseite.</p>
             <button type="submit">Rand speichern</button>
           </form>
+          <form method="post" action="{{$.DeviceAction}}">
+            {{template "csrf" $}}
+            <input type="hidden" name="op" value="logs">
+            <input type="hidden" name="device_id" value="{{.ID}}">
+            <label class="check"><input type="checkbox" name="log_upload" value="ja"{{if .LogUpload}} checked{{end}}> Bei Fehlern das Log hochladen</label>
+            <p class="muted">Das Gerät schickt dann bei Fehlern einen Ausschnitt seines Logs. Voreingestellt ist das aus. Im Log können Gerätenamen und Netznamen stehen.</p>
+            <button type="submit">Log-Upload speichern</button>
+          </form>
+          {{if .LogText}}
+          <details>
+            <summary>Letztes Log{{if .LogWhen}}, {{.LogWhen}}{{end}}{{if .LogReason}} · {{.LogReason}}{{end}}</summary>
+            <pre class="device-log">{{.LogText}}</pre>
+          </details>
+          {{end}}
           {{if .Names}}
           <details{{if not .Name}} open{{end}}>
             <summary>Bisherigen Namen zuordnen</summary>

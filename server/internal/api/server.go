@@ -42,11 +42,13 @@
 //	PUT    /v1/devices/{id}/group
 //	PUT    /v1/devices/{id}/orientation
 //	PUT    /v1/devices/{id}/margin
+//	PUT    /v1/devices/{id}/logs
 //	PUT    /v1/devices/{id}/location
 //	DELETE /v1/devices/{id}/location
 //	POST   /v1/pairings
 //	POST   /v1/devices/hello
 //	GET    /v1/sync
+//	POST   /v1/logs
 //	GET    /v1/updates/{version}/{board}
 //	GET    /v1/updates/{version}/{board}/signature
 //	GET    /healthz
@@ -169,11 +171,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /v1/devices/{id}/group", s.assignGroup)
 	mux.HandleFunc("PUT /v1/devices/{id}/orientation", s.putOrientation)
 	mux.HandleFunc("PUT /v1/devices/{id}/margin", s.putMargin)
+	mux.HandleFunc("PUT /v1/devices/{id}/logs", s.putLogUpload)
 	mux.HandleFunc("PUT /v1/devices/{id}/location", s.putDevicePlace)
 	mux.HandleFunc("DELETE /v1/devices/{id}/location", s.deleteDevicePlace)
 	mux.HandleFunc("POST /v1/pairings", s.pair)
 	mux.HandleFunc("POST /v1/devices/hello", s.hello)
 	mux.HandleFunc("GET /v1/sync", s.sync)
+	mux.HandleFunc("POST /v1/logs", s.postDeviceLog)
 	mux.HandleFunc("GET /v1/updates/{version}/{board}/signature", s.updateSignature)
 	mux.HandleFunc("GET /v1/updates/{version}/{board}", s.updatePackage)
 	return secureHeaders(logRequests(mux))

@@ -38,6 +38,8 @@ pub struct SyncBody {
     pub update: Option<SyncUpdate>,
     #[serde(default)]
     pub margin: Option<SyncMargin>,
+    #[serde(default)]
+    pub log_upload: bool,
 }
 
 /// Angebot aus `GET /v1/sync`. Der Agent lädt Paket und Signatur selbst.
