@@ -364,7 +364,7 @@ rewrite_cmdline() {
   if debug_on; then
     toks+=(console=tty1)
   else
-    toks+=(quiet splash console=tty3)
+    toks+=(quiet splash console=tty3 plymouth.ignore-serial-consoles systemd.show_status=false)
   fi
   for tok in "${toks[@]}"; do
     case " $line " in
@@ -588,6 +588,27 @@ EOF
   fi
 }
 
+# Das Update schreibt nur die Systempartition. Kernel, Initramfs und Kernelzeile
+# liegen auf Boot und müssen deshalb im Systemstand mitkommen.
+install_boot_payload() {
+  local dest=$SYS/usr/lib/screeno/bootfs
+  local name
+  install -d -m 0755 "$dest"
+  for name in cmdline.txt initramfs8 initramfs_2712 kernel8.img kernel_2712.img; do
+    if [ -f "$BOOT/$name" ]; then
+      install -m 0644 "$BOOT/$name" "$dest/$name"
+    fi
+  done
+  [ -s "$dest/cmdline.txt" ] || {
+    echo "Kernelzeile für das Update fehlt." >&2
+    exit 1
+  }
+  [ -s "$dest/initramfs8" ] || [ -s "$dest/initramfs_2712" ] || {
+    echo "Initramfs für das Update fehlt." >&2
+    exit 1
+  }
+}
+
 prepare_boot() {
   echo "Schreibe die Bootpartition"
   rewrite_cmdline "$BOOT/cmdline.txt"
@@ -785,6 +806,7 @@ built=$(read_built)
 printf '%s\n%s\n' "$release" "$built" > "$OUT/screeno-$sha.stand"
 customize "$sha"
 prepare_boot
+install_boot_payload
 stash_dtbs
 
 sync

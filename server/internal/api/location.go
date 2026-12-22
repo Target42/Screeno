@@ -340,7 +340,7 @@ func lookupAddress(r *http.Request, lat, lon float64) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("User-Agent", "Screeno/1.16")
+	req.Header.Set("User-Agent", "Screeno/1.17")
 	client := &http.Client{Timeout: 8 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {

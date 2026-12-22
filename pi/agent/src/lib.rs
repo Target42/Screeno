@@ -157,6 +157,7 @@ impl Agent {
         if agent.splash {
             agent.keep_splash()?;
         }
+        update::sync_running_boot(&agent.cfg.boot, &agent.cfg.cmdline);
         Ok(agent)
     }
 

@@ -98,7 +98,7 @@ toks=(
 if [ -f "$A/etc/screeno/debug" ]; then
   toks+=(console=tty1)
 else
-  toks+=(quiet splash console=tty3)
+  toks+=(quiet splash console=tty3 plymouth.ignore-serial-consoles systemd.show_status=false)
 fi
 for tok in "${toks[@]}"; do
   case " $cmdline " in
@@ -140,12 +140,17 @@ initramfs=$(find "$MNT/boot" -maxdepth 1 -type f -name 'initramfs*' -size +1c -p
 grep -q '^Theme=screeno$' "$A/etc/plymouth/plymouthd.conf" || fail "Plymouth-Thema fehlt"
 grep -q 'retain-splash' "$A/etc/systemd/system/plymouth-quit.service.d/screeno.conf" \
   || fail "Plymouth gibt das Startlogo zu früh frei"
-if command -v lsinitramfs >/dev/null; then
-  lsinitramfs "$initramfs" | grep -q 'plymouth/themes/screeno/screeno.script' \
-    || fail "Startlogo fehlt im Initramfs"
-  lsinitramfs "$initramfs" | grep -q 'plymouth/themes/screeno/logo.png' \
-    || fail "Logobild fehlt im Initramfs"
-fi
+command -v lsinitramfs >/dev/null || fail "lsinitramfs fehlt"
+lsinitramfs "$initramfs" | grep -q 'plymouth/themes/screeno/screeno.script' \
+  || fail "Startlogo fehlt im Initramfs"
+lsinitramfs "$initramfs" | grep -q 'plymouth/themes/screeno/logo.png' \
+  || fail "Logobild fehlt im Initramfs"
+[ -s "$A/usr/lib/screeno/bootfs/cmdline.txt" ] || fail "Kernelzeile für das Update fehlt"
+[ -s "$A/usr/lib/screeno/bootfs/initramfs8" ] || [ -s "$A/usr/lib/screeno/bootfs/initramfs_2712" ] \
+  || fail "Initramfs für das Update fehlt"
+grep -q 'splash' "$A/usr/lib/screeno/bootfs/cmdline.txt" \
+  || [ -f "$A/etc/screeno/debug" ] \
+  || fail "Update-Kernelzeile ohne splash"
 [ -s "$MNT/boot/screeno.board" ] || fail "Modell fehlt"
 board=$(tr -d '[:space:]' < "$MNT/boot/screeno.board")
 board_ok "$board" || fail "Modell $board"
