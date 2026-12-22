@@ -86,6 +86,92 @@ fail() {
   exit 1
 }
 
+# Listet den Inhalt des Initramfs. lsinitramfs liegt auf dem Bau-Rechner oft nicht.
+initramfs_has() {
+  local img=$1 path=$2
+  if command -v lsinitramfs >/dev/null; then
+    lsinitramfs "$img" | grep -q "$path"
+    return
+  fi
+  python3 - "$img" "$path" <<'PY'
+import bz2, gzip, io, lzma, subprocess, sys
+
+img, needle = sys.argv[1], sys.argv[2].encode()
+data = open(img, "rb").read()
+magics = (
+    (b"\x1f\x8b", "gzip"),
+    (b"\xfd7zXZ\x00", "xz"),
+    (b"BZh", "bzip2"),
+    (b"\x28\xb5\x2f\xfd", "zstd"),
+    (b"\x04\x22\x4d\x18", "lz4"),
+)
+
+def align4(n):
+    return (n + 3) & ~3
+
+def kind_at(buf, pos):
+    for magic, kind in magics:
+        if buf.startswith(magic, pos):
+            return kind
+    return None
+
+def skip_cpio(buf, pos):
+    while True:
+        if pos + 110 > len(buf) or buf[pos:pos + 6] not in (b"070701", b"070702"):
+            raise SystemExit("Initramfs-Cpio ist ungültig")
+        filesize = int(buf[pos + 54:pos + 62], 16)
+        namesize = int(buf[pos + 94:pos + 102], 16)
+        pos += 110
+        name = buf[pos:pos + namesize]
+        pos = align4(pos + namesize)
+        pos = align4(pos + filesize)
+        if name.startswith(b"TRAILER!!!"):
+            return pos
+
+def read_one(kind, blob):
+    bio = io.BytesIO(blob)
+    if kind == "gzip":
+        with gzip.GzipFile(fileobj=bio) as src:
+            plain = src.read()
+        return plain, bio.tell()
+    if kind == "xz":
+        with lzma.LZMAFile(bio) as src:
+            plain = src.read()
+        return plain, bio.tell()
+    if kind == "bzip2":
+        with bz2.BZ2File(bio) as src:
+            plain = src.read()
+        return plain, bio.tell()
+    tool = ["zstd", "-d", "-c"] if kind == "zstd" else ["lz4", "-d", "-c"]
+    proc = subprocess.run(tool, input=blob, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if proc.returncode != 0:
+        raise SystemExit("Initramfs lässt sich nicht entpacken (" + kind + ")")
+    return proc.stdout, len(blob)
+
+plain = bytearray()
+pos = 0
+while pos < len(data):
+    while pos < len(data) and data[pos] == 0:
+        pos += 1
+    if pos >= len(data):
+        break
+    if data.startswith((b"070701", b"070702"), pos):
+        end = skip_cpio(data, pos)
+        plain += data[pos:end]
+        pos = end
+        continue
+    kind = kind_at(data, pos)
+    if kind is None:
+        raise SystemExit("Initramfs-Format unbekannt")
+    chunk, used = read_one(kind, data[pos:])
+    if used <= 0:
+        raise SystemExit("Initramfs lässt sich nicht entpacken")
+    plain += chunk
+    pos += used
+sys.exit(0 if needle in plain else 1)
+PY
+}
+
 A=$MNT/a
 cmdline=$(tr -d '\n' < "$MNT/boot/cmdline.txt")
 toks=(
@@ -140,10 +226,9 @@ initramfs=$(find "$MNT/boot" -maxdepth 1 -type f -name 'initramfs*' -size +1c -p
 grep -q '^Theme=screeno$' "$A/etc/plymouth/plymouthd.conf" || fail "Plymouth-Thema fehlt"
 grep -q 'retain-splash' "$A/etc/systemd/system/plymouth-quit.service.d/screeno.conf" \
   || fail "Plymouth gibt das Startlogo zu früh frei"
-command -v lsinitramfs >/dev/null || fail "lsinitramfs fehlt"
-lsinitramfs "$initramfs" | grep -q 'plymouth/themes/screeno/screeno.script' \
+initramfs_has "$initramfs" 'plymouth/themes/screeno/screeno.script' \
   || fail "Startlogo fehlt im Initramfs"
-lsinitramfs "$initramfs" | grep -q 'plymouth/themes/screeno/logo.png' \
+initramfs_has "$initramfs" 'plymouth/themes/screeno/logo.png' \
   || fail "Logobild fehlt im Initramfs"
 [ -s "$A/usr/lib/screeno/bootfs/cmdline.txt" ] || fail "Kernelzeile für das Update fehlt"
 [ -s "$A/usr/lib/screeno/bootfs/initramfs8" ] || [ -s "$A/usr/lib/screeno/bootfs/initramfs_2712" ] \

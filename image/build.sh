@@ -208,7 +208,7 @@ install_host_tools() {
     qemu-user-static \
     gcc-aarch64-linux-gnu \
     libc6-dev-arm64-cross \
-    openssl fdisk file gawk python3 \
+    openssl fdisk file gawk python3 initramfs-tools-core \
     openssh-client \
     build-essential pkg-config
   if ! command -v rustup >/dev/null 2>&1; then
