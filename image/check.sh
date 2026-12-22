@@ -138,6 +138,14 @@ initramfs=$(find "$MNT/boot" -maxdepth 1 -type f -name 'initramfs*' -size +1c -p
 [ -f "$A/usr/share/plymouth/themes/screeno/screeno.script" ] || fail "Startlogo fehlt"
 [ -s "$A/usr/share/plymouth/themes/screeno/logo.png" ] || fail "Logobild fehlt"
 grep -q '^Theme=screeno$' "$A/etc/plymouth/plymouthd.conf" || fail "Plymouth-Thema fehlt"
+grep -q 'retain-splash' "$A/etc/systemd/system/plymouth-quit.service.d/screeno.conf" \
+  || fail "Plymouth gibt das Startlogo zu früh frei"
+if command -v lsinitramfs >/dev/null; then
+  lsinitramfs "$initramfs" | grep -q 'plymouth/themes/screeno/screeno.script' \
+    || fail "Startlogo fehlt im Initramfs"
+  lsinitramfs "$initramfs" | grep -q 'plymouth/themes/screeno/logo.png' \
+    || fail "Logobild fehlt im Initramfs"
+fi
 [ -s "$MNT/boot/screeno.board" ] || fail "Modell fehlt"
 board=$(tr -d '[:space:]' < "$MNT/boot/screeno.board")
 board_ok "$board" || fail "Modell $board"

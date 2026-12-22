@@ -3,7 +3,8 @@
 //! Beim ersten Start legt er UUID und Geheimnis an, meldet sich beim Server
 //! und schreibt die Schleife nach `playback.json`. Liegen die Bilder, fragt er
 //! alle fünf Minuten erneut. Kommt keine Antwort, bleibt diese Datei stehen.
-//! Der Player spielt damit weiter. Ohne Datei zeigt der Player das Logo.
+//! Der Player spielt damit weiter. Beim Hochfahren bleibt das Logo mindestens
+//! 15 Sekunden stehen. Ohne Datei zeigt der Player das Logo.
 //! Mit LAN schreibt der Agent danach „Versuche mich zu verbinden“,
 //! bis der Server antwortet. Ohne LAN und ohne gespeichertes WLAN öffnet er das
 //! Einrichtungswlan und die lokale Seite. Ein angebotenes Update schreibt er auf
@@ -21,11 +22,9 @@ use screeno_device::{
     atomic_write, clamp_seconds, code, media_stem, next_screen, rotation_of, Clock, Fit, Identity,
     Kind, Margin, MarginMode, Next, Plan, PlanDay, PlanPeriod, PlanWindow, Playback, Screen,
     ScreenSize, Slide, SyncBody, SyncDay, SyncItem, SyncMargin, SyncPeriod, SyncSchedule,
-    CONNECTING_NOTICE, DEVICE_FILE, PAIRING_FRESH, PLAYBACK_FILE, SCREEN_FILE,
+    just_booted, CONNECTING_NOTICE, DEVICE_FILE, PAIRING_FRESH, PLAYBACK_FILE, SCREEN_FILE,
+    SPLASH_HOLD,
 };
-
-/// Das Logo bleibt kurz stehen, bevor die LAN-Zeile es ablöst.
-const LOGO_HOLD: Duration = Duration::from_secs(2);
 
 /// Stand des Images. Der Build schreibt ihn nach `/usr/share/screeno/build.env`.
 const BUILD_ENV: &str = "/usr/share/screeno/build.env";
@@ -46,6 +45,8 @@ pub struct Config {
     pub paired_every: Duration,
     pub ready_every: Duration,
     pub timeout: Duration,
+    /// Wie lange das Startlogo nach dem Hochfahren stehen bleibt. Tests setzen 0.
+    pub logo_hold: Duration,
     pub build_env: PathBuf,
     pub boot: PathBuf,
     pub update_key: PathBuf,
@@ -68,6 +69,11 @@ impl Config {
             paired_every: Duration::from_secs(30),
             ready_every: Duration::from_secs(5 * 60),
             timeout: Duration::from_secs(15),
+            logo_hold: if just_booted() {
+                SPLASH_HOLD
+            } else {
+                Duration::ZERO
+            },
             build_env: PathBuf::from(env_or("SCREENO_BUILD_ENV", BUILD_ENV)),
             boot: PathBuf::from("/boot/firmware"),
             update_key: PathBuf::from("/usr/share/screeno/update.pub"),
@@ -94,6 +100,9 @@ pub struct Agent {
     last_note: String,
     setup: wifi::Setup,
     boot_logo: bool,
+    splash: bool,
+    resume: Option<Playback>,
+    pending: Option<(Playback, Vec<String>)>,
     started: Instant,
     software: Software,
 }
@@ -112,10 +121,11 @@ impl Agent {
     pub fn start(cfg: Config) -> Result<Self, String> {
         fs::create_dir_all(&cfg.data).map_err(|e| format!("Datenverzeichnis: {e}"))?;
         let identity = Identity::load_or_create(&cfg.data.join(DEVICE_FILE))?;
-        let boot_logo = Playback::load(&cfg.data.join(PLAYBACK_FILE))
+        let resume = Playback::load(&cfg.data.join(PLAYBACK_FILE))
             .ok()
-            .flatten()
-            .is_none();
+            .flatten();
+        let boot_logo = resume.is_none();
+        let splash = !cfg.logo_hold.is_zero();
         let http = ureq::AgentBuilder::new().timeout(cfg.timeout).build();
         let software = Software::load(&cfg.build_env);
         eprintln!("screeno-agent");
@@ -125,7 +135,7 @@ impl Agent {
         if let Some(line) = software.line() {
             eprintln!("version {line}");
         }
-        Ok(Self {
+        let mut agent = Self {
             cfg,
             http,
             identity,
@@ -138,13 +148,33 @@ impl Agent {
             last_note: String::new(),
             setup: wifi::Setup::spawn(),
             boot_logo,
+            splash,
+            resume,
+            pending: None,
             started: Instant::now(),
             software,
-        })
+        };
+        if agent.splash {
+            agent.keep_splash()?;
+        }
+        Ok(agent)
     }
 
     pub fn tick(&mut self) -> Result<(), String> {
         self.settle_trial();
+        if self.holding_splash() {
+            self.keep_splash()?;
+            if self.due() {
+                self.last_fetch = Some(Instant::now());
+                if let Err(err) = self.fetch() {
+                    self.keep_splash()?;
+                    return Err(err);
+                }
+            }
+            self.keep_splash()?;
+            return Ok(());
+        }
+        self.release_splash()?;
         let hint = self.setup.hint();
         if self.due() {
             self.last_fetch = Some(Instant::now());
@@ -164,12 +194,39 @@ impl Agent {
         Ok(())
     }
 
+    fn holding_splash(&self) -> bool {
+        self.splash && self.started.elapsed() < self.cfg.logo_hold
+    }
+
+    fn keep_splash(&mut self) -> Result<(), String> {
+        Playback::store(
+            &self.cfg.data.join(PLAYBACK_FILE),
+            &Playback::brand(self.rotation),
+        )?;
+        Ok(())
+    }
+
+    fn release_splash(&mut self) -> Result<(), String> {
+        if !self.splash {
+            return Ok(());
+        }
+        self.splash = false;
+        if let Some((playback, keep)) = self.pending.take() {
+            return self.publish_now(playback, &keep);
+        }
+        if let Some(resume) = self.resume.take() {
+            let keep = media_names(&resume);
+            return self.publish_now(resume, &keep);
+        }
+        Ok(())
+    }
+
     /// LAN steht, der erste Start hat noch keine Antwort. Die Zeile ersetzt das Logo.
     fn show_connecting(&mut self) -> Result<(), String> {
         if !self.boot_logo || self.paired.is_some() {
             return Ok(());
         }
-        let ready = self.started.elapsed() >= LOGO_HOLD && self.setup.ethernet();
+        let ready = self.setup.ethernet();
         if !ready {
             if self.showing_connecting() {
                 match fs::remove_file(self.cfg.data.join(PLAYBACK_FILE)) {
@@ -204,7 +261,8 @@ impl Agent {
     }
 
     pub fn wait(&self) -> Duration {
-        if self.setup.hint().is_some()
+        if self.holding_splash()
+            || self.setup.hint().is_some()
             || self.paired == Some(false)
             || (self.boot_logo && self.paired.is_none())
         {
@@ -428,6 +486,16 @@ impl Agent {
     }
 
     fn publish(&mut self, playback: Playback, keep: &[String]) -> Result<(), String> {
+        if self.holding_splash() {
+            self.pending = Some((playback, keep.to_vec()));
+            self.keep_splash()?;
+            cleanup_media(&self.cfg.data, keep);
+            return Ok(());
+        }
+        self.publish_now(playback, keep)
+    }
+
+    fn publish_now(&mut self, playback: Playback, keep: &[String]) -> Result<(), String> {
         Playback::store(&self.cfg.data.join(PLAYBACK_FILE), &playback)?;
         cleanup_media(&self.cfg.data, keep);
         Ok(())

@@ -23,7 +23,7 @@ mod linux {
     use std::thread;
     use std::time::{Duration, Instant};
 
-    use screeno_device::{Rgba, ScreenSize, SCREEN_FILE};
+    use screeno_device::{just_booted, Rgba, ScreenSize, SCREEN_FILE, SPLASH_HOLD};
 
     use super::{FbFix, FbVar, FBIOGET_FSCREENINFO, FBIOGET_VSCREENINFO, FBIOPAN_DISPLAY};
     use crate::show::Show;
@@ -53,6 +53,9 @@ mod linux {
         let screen_w = primary.width;
         let screen_h = primary.height;
         let mut show = Show::with_pixels(screen_w, screen_h, pixels);
+        if just_booted() {
+            show.hold_splash(SPLASH_HOLD);
+        }
         let mut plane = match crate::plane::Plane::open() {
             Ok(plane) => {
                 eprintln!("ausgabe ebene");

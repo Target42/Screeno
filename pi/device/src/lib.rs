@@ -36,3 +36,22 @@ pub use totp::{canonical_secret, code};
 /// So lange nach der letzten erfolgreichen Abfrage bleibt ein Kopplungscode gültig.
 /// Das ist die Wartezeit des Servers: das aktuelle Zeitfenster und je ein Nachbarfenster.
 pub const PAIRING_FRESH: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// Das Startlogo bleibt nach dem Hochfahren mindestens so lange stehen.
+pub const SPLASH_HOLD: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// In den ersten Minuten nach dem Einschalten gilt der Start noch als Hochfahren.
+pub const SPLASH_BOOT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Liest die Laufzeit seit dem Einschalten. Ohne `/proc/uptime` gilt der Start als frisch.
+pub fn just_booted() -> bool {
+    let Ok(text) = std::fs::read_to_string("/proc/uptime") else {
+        return true;
+    };
+    let Some(secs) = text.split_whitespace().next() else {
+        return true;
+    };
+    secs.parse::<f64>()
+        .map(|uptime| uptime < SPLASH_BOOT.as_secs_f64())
+        .unwrap_or(true)
+}

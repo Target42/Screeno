@@ -140,6 +140,73 @@ fn pairs_then_downloads_and_keeps_the_loop_offline() {
 }
 
 #[test]
+fn boot_keeps_the_logo_before_the_pairing_code() {
+    let dir = temp_dir();
+    Identity::new(DEVICE_ID, SECRET)
+        .unwrap()
+        .save(&dir.path.join("device.json"))
+        .unwrap();
+    let world = Arc::new(Mutex::new(World {
+        announced: false,
+        paired: false,
+        hellos: 0,
+        syncs: 0,
+        medias: 0,
+        png: png_bytes([10, 20, 30, 255]),
+        screen_width: 0,
+        screen_height: 0,
+        version: String::new(),
+        board: String::new(),
+        built: String::new(),
+        hello_body: String::new(),
+        update_version: String::new(),
+        update_board: String::new(),
+        update_immediate: false,
+        update_package: Vec::new(),
+        update_signature: Vec::new(),
+        update_offer: false,
+    }));
+    let stop = Arc::new(AtomicBool::new(false));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = {
+        let world = Arc::clone(&world);
+        let stop = Arc::clone(&stop);
+        thread::spawn(move || serve(listener, world, stop))
+    };
+
+    let mut cfg = test_config(&dir.path, port);
+    cfg.logo_hold = Duration::from_secs(1);
+    let mut agent = Agent::start(cfg).unwrap();
+    let playback = Playback::load(&dir.path.join(PLAYBACK_FILE))
+        .unwrap()
+        .unwrap();
+    match playback.screen {
+        Screen::Brand => {}
+        other => panic!("start zeigt das logo, bekommen {other:?}"),
+    }
+    agent.tick().unwrap();
+    let playback = Playback::load(&dir.path.join(PLAYBACK_FILE))
+        .unwrap()
+        .unwrap();
+    match playback.screen {
+        Screen::Brand => {}
+        other => panic!("während der haltezeit bleibt das logo, bekommen {other:?}"),
+    }
+    thread::sleep(Duration::from_millis(1100));
+    agent.tick().unwrap();
+    let playback = Playback::load(&dir.path.join(PLAYBACK_FILE))
+        .unwrap()
+        .unwrap();
+    match playback.screen {
+        Screen::Code { .. } => {}
+        other => panic!("nach der haltezeit kommt der code, bekommen {other:?}"),
+    }
+    stop.store(true, Ordering::SeqCst);
+    server.join().unwrap();
+}
+
+#[test]
 fn an_unreachable_server_does_not_replace_playback() {
     let dir = temp_dir();
     Identity::new(DEVICE_ID, SECRET)
@@ -167,6 +234,7 @@ fn test_config(data: &Path, port: u16) -> Config {
         paired_every: Duration::ZERO,
         ready_every: Duration::ZERO,
         timeout: Duration::from_secs(2),
+        logo_hold: Duration::ZERO,
         build_env: data.join("build.env"),
         boot: data.join("boot"),
         update_key: data.join("update.pub"),

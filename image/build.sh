@@ -301,8 +301,11 @@ install_boot_logo() {
 [Daemon]
 Theme=screeno
 ShowDelay=0
-DeviceTimeout=8
+DeviceTimeout=30
 EOF
+  install -d -m 0755 "$SYS/etc/systemd/system/plymouth-quit.service.d"
+  install -m 0644 "$ROOT/image/systemd/plymouth-quit-screeno.conf" \
+    "$SYS/etc/systemd/system/plymouth-quit.service.d/screeno.conf"
   local mod
   touch "$SYS/etc/initramfs-tools/modules"
   for mod in vc4 v3d; do

@@ -38,6 +38,7 @@ pub struct Show {
     /// Das Video bleibt in Dateigröße. Die Anzeige des Pi vergrößert es.
     scale_on_plane: bool,
     pixels: Pixels,
+    splash_until: Option<Instant>,
 }
 
 struct Playing {
@@ -145,7 +146,18 @@ impl Show {
             video_native: false,
             scale_on_plane: false,
             pixels,
+            splash_until: None,
         }
+    }
+
+    /// Hält das Startlogo, auch wenn schon eine Schleife in `playback.json` liegt.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn hold_splash(&mut self, duration: Duration) {
+        if duration.is_zero() {
+            self.splash_until = None;
+            return;
+        }
+        self.splash_until = Some(Instant::now() + duration);
     }
 
     /// Nur auf dem Pi, wenn eine Ebene die Vergrößerung übernimmt.
@@ -248,6 +260,9 @@ impl Show {
         let rotation = self.playback.rotation_degrees;
         let fresh = self.fresh;
         self.fresh = false;
+        if self.splash_until.is_some_and(|until| now < until) {
+            return logo(rotation);
+        }
         match self.playback.screen.clone() {
             Screen::Wait => Paint::Wait,
             Screen::Brand => logo(rotation),
@@ -964,6 +979,24 @@ mod tests {
             "ein fehlendes video wird übersprungen, pixel {pixel:?}"
         );
         assert_eq!(pixel[0], 0);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn splash_keeps_the_logo_over_an_existing_loop() {
+        let dir = std::env::temp_dir().join(format!("screeno-splash-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("media")).unwrap();
+        write_png(&dir.join("media").join("red.png"), [200, 0, 0, 255]);
+        store(&dir, 0, vec![slide("media/red.png", 10)]);
+        let mut show = Show::new(FRAME_W, FRAME_H);
+        show.hold_splash(Duration::from_secs(15));
+        show.update(&dir, Instant::now());
+        assert_eq!(show.frame().pixel(0, 0), [243, 240, 232, 255]);
+        assert_ne!(show.frame().pixel(400, 400)[0], 200);
+        show.hold_splash(Duration::ZERO);
+        show.update(&dir, Instant::now());
+        assert_eq!(show.frame().pixel(400, 400)[0], 200);
         let _ = fs::remove_dir_all(dir);
     }
 
