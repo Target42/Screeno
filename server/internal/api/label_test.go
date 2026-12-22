@@ -29,3 +29,24 @@ func TestSoftwareLabelShowsWhenItWasBuilt(t *testing.T) {
 		t.Fatalf("leer %q", got)
 	}
 }
+
+func TestStorageLabelUsesGermanUnits(t *testing.T) {
+	free := int64(8_388_608_000)
+	total := int64(8_912_896_000)
+	images := int64(12)
+	videos := int64(3)
+	dev := store.Device{DiskFree: &free, DiskTotal: &total, ImageCount: &images, VideoCount: &videos}
+	if got := storageLabel(dev); got != "7,8 GB von 8,3 GB frei · 12 Bilder · 3 Videos" {
+		t.Fatalf("anzeige %q", got)
+	}
+	one := int64(1)
+	small := int64(512 * 1024 * 1024)
+	dev = store.Device{DiskFree: &small, ImageCount: &one, VideoCount: &one}
+	if got := storageLabel(dev); got != "512 MB frei · 1 Bild · 1 Video" {
+		t.Fatalf("klein %q", got)
+	}
+	dev = store.Device{}
+	if got := storageLabel(dev); got != "" {
+		t.Fatalf("ohne meldung %q", got)
+	}
+}

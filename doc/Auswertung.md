@@ -10,8 +10,8 @@ Erfasst wird, was auf dem Display tatsächlich zu sehen war: welcher Spot, wann,
 
 Drei Sichten:
 
-- Der Auftraggeber eines öffentlichen Spots sieht, auf wie vielen Geräten und in welchen Stunden der Spot lief. Die Namen der fremden Betriebe sieht er nicht.
-- Der Kunde sieht alles, was auf seinen Displays lief, einschließlich fremder Spots und wem sie gehören. Damit kann er den Auftraggeber kontaktieren. Er grenzt die Sicht auf ein Display und einen Zeitraum ein.
+- Der Auftraggeber eines öffentlichen Spots sieht, auf wie vielen Geräten und in welchen Stunden der Spot lief. Die Namen der fremden Betriebe sieht er nicht. Das gilt auch, wenn sein Konto noch kein eigenes Display hat.
+- Der Kunde sieht alles, was auf seinen Displays lief, einschließlich fremder Spots und wem sie gehören. Damit kann er den Auftraggeber kontaktieren. Er grenzt die Sicht auf ein Display und einen Zeitraum ein. Ohne eigenes Display entfällt diese Sicht.
 - Die Plattform kann jeden Pi einzeln einsehen.
 
 Jedes Display hat eine Nachschlagseite. Der Kunde schaltet sie für das Gerät ein. Voreingestellt ist sie aus. Solange sie an ist, öffnet ein QR-Code am Display die Seite dieses Geräts. Wer sie öffnet, braucht keinen Account. Ist sie aus, zeigt der Verweis keinen Verlauf.

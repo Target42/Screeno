@@ -8,7 +8,9 @@ Screeno zeigt Werbung und lokale Hinweise auf gewöhnlichen Bildschirmen. Am Bil
 
 Gedacht ist das für Läden, Cafés, Praxen, Vereine und ähnliche Betriebe: ein Bildschirm im Fenster, im Verkaufsraum oder im Wartebereich, mit dem Tagesangebot, einem Aushang oder den Öffnungszeiten. Der Monitor oder Fernseher ist ein übliches Gerät mit HDMI-Anschluss. Die Software auf dem Raspberry Pi ist fertig eingerichtet. Strom, Bildschirm und Netz reichen für den Start.
 
-Was laufen soll, legt der Betrieb im Browser fest. Ein Beitrag ist ein Bild, eine kurze Bildfolge oder ein stummes Video. Dazu kommen Wochentage, Uhrzeiten und Zeiträume, zum Beispiel der Mittagstisch von 11 bis 13 Uhr, das Wochenende oder die Tage vor Weihnachten. Mehrere Bildschirme können denselben Ablauf teilen. Ein Betrieb kann Geräte an mehreren Orten betreiben, im Querformat oder hochkant.
+Ein Betrieb kann denselben Zugang auch ohne eigenen Bildschirm nutzen und nur in der Umgebung werben. Das Konto legt er auf der Webseite selbst an und bestätigt die E-Mail. Kauft er später einen Pi, hängt er ihn an dasselbe Konto.
+
+Was laufen soll, legt der Betrieb im Browser fest. Ein Beitrag ist ein Bild, eine kurze Bildfolge oder ein stummes Video. Dazu kommen Wochentage, Uhrzeiten und Zeiträume, zum Beispiel der Mittagstisch von 11 bis 13 Uhr, das Wochenende oder die Tage vor Weihnachten. Mehrere Bildschirme können denselben Ablauf teilen. Ein Betrieb kann Geräte an mehreren Orten betreiben, im Querformat oder hochkant. Passt ein Beitrag nicht auf den ganzen Schirm, füllt der Hintergrund die freie Fläche. Voreingestellt ist Schwarz. Der Betrieb kann dort einen eigenen Satz einblenden und dazu einen QR-Code, den Gäste mit dem Handy öffnen.
 
 ## Was auf dem Bildschirm zu sehen ist
 
@@ -25,7 +27,7 @@ Eine freie Stelle wird in fester Reihenfolge gefüllt:
 
 So hat jede freie Stelle einen Inhalt. Fremde Werbung erscheint nur, wenn sie zum Bildschirm passt.
 
-Sie passt, wenn der Bildschirm im Umkreis des werbenden Betriebs liegt. Diesen Umkreis legt der Auftraggeber in Kilometern um seinen Standort fest. Werbung aus dem eigenen Gewerbe ist voreingestellt aus. Ein Café sieht damit keine Beiträge anderer Cafés, Restaurants oder Imbisse. Gesperrt oder freigegeben wird immer die ganze Gewerbegruppe. Zusätzlich kann der Betrieb Themen zulassen oder ausschließen.
+Sie passt, wenn der Bildschirm im Umkreis des werbenden Betriebs liegt. Diesen Umkreis legt der Auftraggeber in Kilometern um seinen Standort fest. Ein Bäcker bleibt nah, ein Autohaus darf weiter reichen. Dazu kann er festlegen, an welchen Tagen und zu welchen Uhrzeiten der Beitrag laufen darf. Ein Autohaus bleibt dann den ganzen Tag möglich, ein Mittagstisch nur zur Mittagszeit. Werbung aus dem eigenen Gewerbe ist voreingestellt aus. Ein Café sieht damit keine Beiträge anderer Cafés, Restaurants oder Imbisse. Gesperrt oder freigegeben wird immer die ganze Gewerbegruppe. Zusätzlich kann der Betrieb Themen zulassen oder ausschließen.
 
 Wetter und Unwetterwarnungen kommen aus den offenen Daten des Deutschen Wetterdienstes. Die Nutzung ist kostenfrei, auch gewerblich. Auf dem Bild steht die Quelle.
 

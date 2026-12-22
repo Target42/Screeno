@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -34,6 +35,19 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+func TestReferrerPolicyAllowsMapTiles(t *testing.T) {
+	t.Parallel()
+	ts := start(t)
+	resp, err := http.Get(ts.URL + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if got := resp.Header.Get("Referrer-Policy"); got != "strict-origin-when-cross-origin" {
+		t.Fatalf("Referrer-Policy %q", got)
+	}
+}
+
 func TestAccountPairUploadLoop(t *testing.T) {
 	t.Parallel()
 	ts := start(t)
@@ -45,7 +59,7 @@ func TestAccountPairUploadLoop(t *testing.T) {
 		"password": "geheimnis-1",
 		"name":     "Café Sonnenschein",
 	}, &me, http.StatusCreated)
-	if me.Name != "Café Sonnenschein" || me.Email != "cafe@example.de" {
+	if me.Name != "Café Sonnenschein" || me.Email != "cafe@example.de" || me.Title != "Café Sonnenschein" {
 		t.Fatalf("account %+v", me)
 	}
 
@@ -630,6 +644,24 @@ func TestDeviceOrientation(t *testing.T) {
 
 	turned = deviceView{}
 	user.json(http.MethodPut, "/v1/devices/"+dev.id+"/orientation", map[string]string{
+		"orientation": "landscape", "bottom_edge": "top",
+	}, &turned, http.StatusOK)
+	if turned.Orientation != "landscape" || turned.Rotation != 180 || turned.BottomEdge != "top" {
+		t.Fatalf("top %+v", turned)
+	}
+	playing = playBody{}
+	dev.json(http.MethodGet, "/v1/sync", nil, &playing, http.StatusOK)
+	if playing.Orientation != "landscape" || playing.Rotation != 180 || playing.BottomEdge != "top" {
+		t.Fatalf("upside sync %+v", playing)
+	}
+	if len(playing.Loop) != 2 ||
+		playing.Loop[0].URL != "/v1/media/"+wide.ID+"/landscape" || playing.Loop[0].Fit != "exact" ||
+		playing.Loop[1].URL != "/v1/media/"+tall.ID+"/landscape" || playing.Loop[1].Fit != "exact" {
+		t.Fatalf("upside playback %+v", playing.Loop)
+	}
+
+	turned = deviceView{}
+	user.json(http.MethodPut, "/v1/devices/"+dev.id+"/orientation", map[string]string{
 		"orientation": "landscape",
 	}, &turned, http.StatusOK)
 	if turned.Orientation != "landscape" || turned.Rotation != 0 || turned.BottomEdge != "" {
@@ -642,6 +674,122 @@ func TestDeviceOrientation(t *testing.T) {
 		playing.Loop[1].URL != "/v1/media/"+tall.ID+"/landscape" || playing.Loop[1].Fit != "exact" {
 		t.Fatalf("landscape playback %+v %+v", playing, playing.Loop)
 	}
+}
+
+func TestDeviceMargin(t *testing.T) {
+	t.Parallel()
+	ts := start(t)
+	user := newUser(t, ts.URL)
+	user.json(http.MethodPost, "/v1/accounts", map[string]string{
+		"email": "rand@example.de", "password": "geheimnis-1", "name": "Rand",
+	}, nil, http.StatusCreated)
+	dev := pairDevice(t, ts, user)
+
+	var bad struct {
+		Error string `json:"error"`
+	}
+	user.json(http.MethodPut, "/v1/devices/"+dev.id+"/margin", map[string]string{
+		"mode": "text",
+	}, &bad, http.StatusBadRequest)
+	if bad.Error != "Text für den Rand fehlt" {
+		t.Fatal(bad.Error)
+	}
+	user.json(http.MethodPut, "/v1/devices/"+dev.id+"/margin", map[string]string{
+		"mode": "qr", "text": "Karte",
+	}, &bad, http.StatusBadRequest)
+	if bad.Error != "Adresse für den QR-Code fehlt" {
+		t.Fatal(bad.Error)
+	}
+
+	var saved deviceView
+	user.json(http.MethodPut, "/v1/devices/"+dev.id+"/margin", map[string]string{
+		"mode": "qr", "text": "  Mittagstisch  11–14 Uhr ", "url": "cafe.example/karte", "color": "#1F6B4A",
+	}, &saved, http.StatusOK)
+	if saved.MarginMode != "qr" || saved.MarginText != "Mittagstisch 11–14 Uhr" || saved.MarginURL != "https://cafe.example/karte" || saved.MarginColor != "#1f6b4a" {
+		t.Fatalf("saved %+v", saved)
+	}
+
+	user.upload("hoch.png", pngBytes(t, 30, 60), nil, http.StatusCreated)
+	var media []mediaBody
+	user.json(http.MethodGet, "/v1/media", nil, &media, http.StatusOK)
+	if len(media) != 1 {
+		t.Fatalf("media %+v", media)
+	}
+	var groups []groupBody
+	user.json(http.MethodGet, "/v1/groups", nil, &groups, http.StatusOK)
+	user.json(http.MethodPut, "/v1/groups/"+groups[0].ID+"/loop", map[string]any{
+		"items": []map[string]any{{"media_id": media[0].ID, "duration_seconds": 10}},
+	}, nil, http.StatusOK)
+
+	var playing struct {
+		Margin *struct {
+			Mode  string `json:"mode"`
+			Text  string `json:"text"`
+			URL   string `json:"url"`
+			Color string `json:"color"`
+		} `json:"margin"`
+		Loop []struct {
+			SourceWidth  int `json:"source_width"`
+			SourceHeight int `json:"source_height"`
+		} `json:"loop"`
+	}
+	dev.json(http.MethodGet, "/v1/sync", nil, &playing, http.StatusOK)
+	if playing.Margin == nil || playing.Margin.Mode != "qr" || playing.Margin.Text != "Mittagstisch 11–14 Uhr" || playing.Margin.URL != "https://cafe.example/karte" || playing.Margin.Color != "#1f6b4a" {
+		t.Fatalf("sync margin %+v", playing.Margin)
+	}
+	if len(playing.Loop) != 1 || playing.Loop[0].SourceWidth != 30 || playing.Loop[0].SourceHeight != 60 {
+		t.Fatalf("sync loop %+v", playing.Loop)
+	}
+}
+
+func TestDeviceLogUpload(t *testing.T) {
+	t.Parallel()
+	ts := start(t)
+	user := newUser(t, ts.URL)
+	user.json(http.MethodPost, "/v1/accounts", map[string]string{
+		"email": "log@example.de", "password": "geheimnis-1", "name": "Log",
+	}, nil, http.StatusCreated)
+	dev := pairDevice(t, ts, user)
+
+	var syncOff struct {
+		LogUpload bool `json:"log_upload"`
+	}
+	dev.json(http.MethodGet, "/v1/sync", nil, &syncOff, http.StatusOK)
+	if syncOff.LogUpload {
+		t.Fatal("log upload should start off")
+	}
+
+	var denied struct {
+		Error string `json:"error"`
+	}
+	dev.json(http.MethodPost, "/v1/logs", map[string]string{
+		"reason": "player", "text": "bild fehlt",
+	}, &denied, http.StatusForbidden)
+	if denied.Error != "Log-Upload ist aus" {
+		t.Fatal(denied.Error)
+	}
+
+	var saved deviceView
+	user.json(http.MethodPut, "/v1/devices/"+dev.id+"/logs", map[string]bool{"on": true}, &saved, http.StatusOK)
+	if !saved.LogUpload {
+		t.Fatalf("saved %+v", saved)
+	}
+	dev.json(http.MethodGet, "/v1/sync", nil, &syncOff, http.StatusOK)
+	if !syncOff.LogUpload {
+		t.Fatal("sync should offer log upload")
+	}
+
+	dev.json(http.MethodPost, "/v1/logs", map[string]string{
+		"reason": "  player   fehlt  ", "text": "  bild a.png fehlt\n",
+	}, nil, http.StatusNoContent)
+
+	user.json(http.MethodPut, "/v1/devices/"+dev.id+"/logs", map[string]bool{"on": false}, &saved, http.StatusOK)
+	if saved.LogUpload {
+		t.Fatalf("still on %+v", saved)
+	}
+	dev.json(http.MethodPost, "/v1/logs", map[string]string{
+		"reason": "player", "text": "noch ein fehler",
+	}, &denied, http.StatusForbidden)
 }
 
 func setClock(srv *api.Server, at time.Time) {
@@ -751,6 +899,7 @@ type accountBody struct {
 	ID    string `json:"id"`
 	Email string `json:"email"`
 	Name  string `json:"name"`
+	Title string `json:"title"`
 }
 
 type groupBody struct {
@@ -1109,8 +1258,17 @@ type deviceView struct {
 	SoftwareVersion string     `json:"software_version"`
 	Board           string     `json:"board"`
 	SoftwareBuilt   string     `json:"software_built"`
+	DiskFree        *int64     `json:"disk_free_bytes"`
+	DiskTotal       *int64     `json:"disk_total_bytes"`
+	ImageCount      *int64     `json:"image_count"`
+	VideoCount      *int64     `json:"video_count"`
 	Location        *placeBody `json:"location"`
 	Suggested       *placeBody `json:"suggested_location"`
+	MarginMode      string     `json:"margin_mode"`
+	MarginText      string     `json:"margin_text"`
+	MarginURL       string     `json:"margin_url"`
+	MarginColor     string     `json:"margin_color"`
+	LogUpload       bool       `json:"log_upload"`
 }
 
 type playBody struct {
@@ -1164,9 +1322,10 @@ type syncBody struct {
 }
 
 type userClient struct {
-	t    *testing.T
-	base string
-	http *http.Client
+	t           *testing.T
+	base        string
+	http        *http.Client
+	skipConfirm bool
 }
 
 func newUser(t *testing.T, base string) *userClient {
@@ -1178,9 +1337,21 @@ func newUser(t *testing.T, base string) *userClient {
 	return &userClient{t: t, base: base, http: &http.Client{Jar: jar}}
 }
 
+func (u *userClient) finishSignup(email, password string) {
+	u.t.Helper()
+	token := confirmToken(u.t, u.base, email)
+	u.do(http.MethodPost, "/v1/confirmations", map[string]string{"token": token}, http.StatusOK)
+	u.do(http.MethodPost, "/v1/sessions", map[string]string{"email": email, "password": password}, http.StatusOK)
+}
+
 func (u *userClient) json(method, p string, in any, out any, status int) {
 	u.t.Helper()
 	body := u.do(method, p, in, status)
+	if !u.skipConfirm && method == http.MethodPost && p == "/v1/accounts" && status == http.StatusCreated {
+		if creds, ok := in.(map[string]string); ok {
+			u.finishSignup(creds["email"], creds["password"])
+		}
+	}
 	if out == nil {
 		return
 	}
@@ -1273,6 +1444,10 @@ type deviceClient struct {
 	version string
 	board   string
 	built   string
+	free    string
+	total   string
+	images  string
+	videos  string
 }
 
 func (d deviceClient) json(method, p string, in any, out any, status int) {
@@ -1316,6 +1491,18 @@ func (d deviceClient) do(method, p string, in any, status int) []byte {
 	if d.built != "" {
 		req.Header.Set("X-Screeno-Built", d.built)
 	}
+	if d.free != "" {
+		req.Header.Set("X-Screeno-Free", d.free)
+	}
+	if d.total != "" {
+		req.Header.Set("X-Screeno-Total", d.total)
+	}
+	if d.images != "" {
+		req.Header.Set("X-Screeno-Images", d.images)
+	}
+	if d.videos != "" {
+		req.Header.Set("X-Screeno-Videos", d.videos)
+	}
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -1340,7 +1527,43 @@ func start(t *testing.T) *httptest.Server {
 	return ts
 }
 
+type capturedMail struct {
+	To, Subject, Body string
+}
+
+type captureMailer struct {
+	mu   sync.Mutex
+	msgs []capturedMail
+}
+
+func (c *captureMailer) Ready() bool { return true }
+
+func (c *captureMailer) Send(to, subject, body string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.msgs = append(c.msgs, capturedMail{To: to, Subject: subject, Body: body})
+	return nil
+}
+
+func (c *captureMailer) lastTo(email string) capturedMail {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i := len(c.msgs) - 1; i >= 0; i-- {
+		if c.msgs[i].To == email {
+			return c.msgs[i]
+		}
+	}
+	return capturedMail{}
+}
+
+var testMailers sync.Map
+
 func startServer(t *testing.T) (*httptest.Server, *api.Server, string) {
+	t.Helper()
+	return startServerMail(t, true)
+}
+
+func startServerMail(t *testing.T, capture bool) (*httptest.Server, *api.Server, string) {
 	t.Helper()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "test.db"))
@@ -1349,9 +1572,44 @@ func startServer(t *testing.T) (*httptest.Server, *api.Server, string) {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	srv := api.New(st, dir)
+	if capture {
+		mailer := &captureMailer{}
+		srv.SetMailer(mailer)
+		ts := httptest.NewServer(srv.Handler())
+		srv.SetPublicURL(ts.URL)
+		testMailers.Store(ts.URL, mailer)
+		t.Cleanup(func() {
+			ts.Close()
+			testMailers.Delete(ts.URL)
+		})
+		return ts, srv, dir
+	}
 	ts := httptest.NewServer(srv.Handler())
+	srv.SetPublicURL(ts.URL)
 	t.Cleanup(ts.Close)
 	return ts, srv, dir
+}
+
+func confirmToken(t *testing.T, base, email string) string {
+	t.Helper()
+	raw, ok := testMailers.Load(base)
+	if !ok {
+		t.Fatal("kein Test-Mailer")
+	}
+	msg := raw.(*captureMailer).lastTo(email)
+	const mark = "token="
+	i := strings.Index(msg.Body, mark)
+	if i < 0 {
+		t.Fatalf("keine Bestätigungsmail für %s: %q", email, msg.Body)
+	}
+	token := msg.Body[i+len(mark):]
+	if n := strings.IndexAny(token, "\r\n "); n >= 0 {
+		token = token[:n]
+	}
+	if token == "" {
+		t.Fatalf("leeres Token in %q", msg.Body)
+	}
+	return token
 }
 
 func postHello(t *testing.T, base, id, secret string) int {
@@ -1469,6 +1727,44 @@ func assertBlack(t *testing.T, img image.Image, x, y int) {
 func colorAt(img image.Image, x, y int) color.RGBA {
 	r, g, b, a := img.At(x, y).RGBA()
 	return color.RGBA{R: uint8(r >> 8), G: uint8(g >> 8), B: uint8(b >> 8), A: uint8(a >> 8)}
+}
+
+func TestSyncKeepsCardUse(t *testing.T) {
+	t.Parallel()
+	ts := start(t)
+	user := newUser(t, ts.URL)
+	user.json(http.MethodPost, "/v1/accounts", map[string]string{
+		"email": "karte@example.de", "password": "geheimnis-1", "name": "Karte",
+	}, nil, http.StatusCreated)
+	dev := pairDevice(t, ts, user)
+	before := findDevice(t, listDevices(t, user), dev.id)
+	if before.DiskFree != nil || before.ImageCount != nil {
+		t.Fatalf("vorher %+v", before)
+	}
+
+	dev.free = "abc"
+	dev.total = "-4"
+	dev.images = "2"
+	dev.videos = "1"
+	dev.json(http.MethodGet, "/v1/sync", nil, &struct{}{}, http.StatusOK)
+	mid := findDevice(t, listDevices(t, user), dev.id)
+	if mid.DiskFree != nil || mid.DiskTotal != nil || !sameCount(mid.ImageCount, 2) || !sameCount(mid.VideoCount, 1) {
+		t.Fatalf("nach muell %+v", mid)
+	}
+
+	dev.free = "100"
+	dev.total = "200"
+	dev.images = ""
+	dev.videos = ""
+	dev.json(http.MethodGet, "/v1/sync", nil, &struct{}{}, http.StatusOK)
+	after := findDevice(t, listDevices(t, user), dev.id)
+	if !sameCount(after.DiskFree, 100) || !sameCount(after.DiskTotal, 200) || !sameCount(after.ImageCount, 2) || !sameCount(after.VideoCount, 1) {
+		t.Fatalf("bleibt %+v", after)
+	}
+}
+
+func sameCount(got *int64, want int64) bool {
+	return got != nil && *got == want
 }
 
 func mustJSON(t *testing.T, v any) []byte {

@@ -11,6 +11,7 @@ use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 
 use crate::frame::Fit;
+use crate::margin::Margin;
 
 pub const DEVICE_FILE: &str = "device.json";
 pub const PLAYBACK_FILE: &str = "playback.json";
@@ -28,6 +29,8 @@ pub const CONNECTING_NOTICE: &str = "Versuche mich zu verbinden";
 pub struct Playback {
     pub rotation_degrees: i32,
     pub screen: Screen,
+    #[serde(default)]
+    pub margin: Margin,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,8 +49,15 @@ pub struct Slide {
     pub path: String,
     #[serde(default)]
     pub duration_seconds: u32,
+    /// Gesetzte Millisekunden sind die Länge eines Videos und ersetzen die Sekunden.
+    #[serde(default)]
+    pub duration_ms: u32,
     #[serde(default)]
     pub fit: Fit,
+    #[serde(default)]
+    pub source_width: u32,
+    #[serde(default)]
+    pub source_height: u32,
 }
 
 /// Aufgelöster Wochenplan. „Wie Vortag“ ist schon eingesetzt.
@@ -106,6 +116,7 @@ impl Playback {
         Self {
             rotation_degrees: rotation,
             screen: Screen::Wait,
+            margin: Margin::default(),
         }
     }
 
@@ -113,6 +124,7 @@ impl Playback {
         Self {
             rotation_degrees: rotation,
             screen: Screen::Code { code },
+            margin: Margin::default(),
         }
     }
 
@@ -120,6 +132,7 @@ impl Playback {
         Self {
             rotation_degrees: rotation,
             screen: Screen::Brand,
+            margin: Margin::default(),
         }
     }
 
@@ -127,6 +140,7 @@ impl Playback {
         Self {
             rotation_degrees: rotation,
             screen: Screen::Notice { text: text.into() },
+            margin: Margin::default(),
         }
     }
 
@@ -134,6 +148,7 @@ impl Playback {
         Self {
             rotation_degrees: rotation,
             screen: Screen::Loop { items },
+            margin: Margin::default(),
         }
     }
 
@@ -141,6 +156,7 @@ impl Playback {
         Self {
             rotation_degrees: rotation,
             screen: Screen::Plan { plan },
+            margin: Margin::default(),
         }
     }
 
@@ -434,7 +450,10 @@ mod tests {
         Slide {
             path: path.into(),
             duration_seconds: 10,
+            duration_ms: 0,
             fit: Fit::Exact,
+            source_width: 0,
+            source_height: 0,
         }
     }
 

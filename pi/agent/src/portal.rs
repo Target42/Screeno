@@ -262,9 +262,11 @@ fn render(view: &View, face: Face, banner: &str) -> String {
         }
     }
     format!(
-        "<!DOCTYPE html><html lang=\"de\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>WLAN · Screeno</title><style>{CSS}</style></head><body><main><p class=\"brand\">Screeno</p>{body}</main></body></html>"
+        "<!DOCTYPE html><html lang=\"de\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>WLAN · Screeno</title><style>{CSS}</style></head><body><main><p class=\"brand\">{MARK}Screeno</p>{body}</main></body></html>"
     )
 }
+
+const MARK: &str = r##"<svg class="mark" viewBox="106 65 436 346" aria-hidden="true"><defs><clipPath id="mark-disc"><circle cx="279" cy="238" r="164"/></clipPath></defs><circle cx="279" cy="238" r="168" fill="var(--paper)"/><g clip-path="url(#mark-disc)" fill="none" stroke="currentColor"><ellipse cx="279" cy="238" rx="164" ry="50" stroke-width="2.2" opacity="0.4"/><ellipse cx="279" cy="238" rx="116" ry="164" stroke-width="2" opacity="0.18"/><ellipse cx="279" cy="238" rx="58" ry="164" stroke-width="2.2" opacity="0.4"/></g><circle cx="279" cy="238" r="168" fill="none" stroke="currentColor" stroke-width="5"/><path d="M172 142 Q128 198 158 255 Q214 322 300 338" fill="none" stroke="var(--accent)" stroke-width="4.5" stroke-linecap="round"/><circle cx="172" cy="142" r="8" fill="var(--accent)"/><circle cx="158" cy="255" r="8" fill="var(--accent)"/><rect x="251" y="282" width="185" height="111" rx="18" fill="var(--paper)" stroke="currentColor" stroke-width="5"/><rect x="272" y="304" width="94" height="62" rx="9" fill="var(--accent)"/><rect x="390" y="200" width="147" height="193" rx="18" fill="var(--paper)" stroke="currentColor" stroke-width="5"/><rect x="414" y="233" width="99" height="99" rx="9" fill="var(--accent)"/></svg>"##;
 
 const CSS: &str = "
 :root { color-scheme: light; --bg:#f3f0e8; --paper:#fffdf8; --ink:#1c1915; --muted:#5e584e; --line:#e4dcd0; --accent:#1f6b4a; }
@@ -275,7 +277,8 @@ const CSS: &str = "
 * { box-sizing: border-box; }
 body { margin:0; font:18px/1.45 'Segoe UI', sans-serif; background:var(--bg); color:var(--ink); }
 main { max-width:32rem; margin:0 auto; padding:1.2rem 1rem 2.5rem; }
-.brand { font-weight:600; margin:0 0 0.8rem; }
+.brand { display:flex; align-items:center; gap:0.55rem; font-weight:600; margin:0 0 0.8rem; }
+.mark { height:1.9rem; width:auto; flex:none; }
 h1 { font-size:1.45rem; font-weight:600; margin:0 0 0.4rem; }
 p { margin:0.4rem 0; }
 .muted { color:var(--muted); }

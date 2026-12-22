@@ -15,6 +15,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"math"
+	"os"
 
 	"github.com/disintegration/imageorient"
 	xdraw "golang.org/x/image/draw"
@@ -40,22 +41,32 @@ type Result struct {
 	SourceHeight int
 	Landscape    []byte
 	Portrait     []byte
+	// DurationMs ist 0 bei einem Bild. Bei einem Video ist es die Spieldauer.
+	DurationMs int
 }
 
 // ContentType ist der Typ beider Fassungen.
 func (r Result) ContentType() string {
-	if r.Format == "png" {
+	switch r.Format {
+	case "png":
 		return "image/png"
+	case "mp4":
+		return "video/mp4"
+	default:
+		return "image/jpeg"
 	}
-	return "image/jpeg"
 }
 
 // Ext ist die Dateiendung ohne Punkt.
 func (r Result) Ext() string {
-	if r.Format == "png" {
+	switch r.Format {
+	case "png":
 		return "png"
+	case "mp4":
+		return "mp4"
+	default:
+		return "jpg"
 	}
-	return "jpg"
 }
 
 // Convert prüft und wandelt die hochgeladenen Bytes auf die Standardfassung.
@@ -157,6 +168,23 @@ func letterbox(src image.Image, dstW, dstH int) *image.RGBA {
 	oy := (dstH - nh) / 2
 	draw.Draw(dst, image.Rect(ox, oy, ox+nw, oy+nh), scaled, image.Point{}, draw.Over)
 	return dst
+}
+
+// ImageSize liest Breite und Höhe eines JPEG oder PNG, ohne das ganze Bild zu wandeln.
+func ImageSize(path string) (int, int, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer f.Close()
+	cfg, _, err := image.DecodeConfig(f)
+	if err != nil {
+		return 0, 0, err
+	}
+	if cfg.Width < 1 || cfg.Height < 1 {
+		return 0, 0, ErrConvert
+	}
+	return cfg.Width, cfg.Height, nil
 }
 
 func encode(img image.Image, format string) ([]byte, error) {

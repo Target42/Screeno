@@ -2,14 +2,17 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"screeno/server/internal/display"
+	"screeno/server/internal/domain"
 	"screeno/server/internal/pair"
 	"screeno/server/internal/place"
 	"screeno/server/internal/schedule"
@@ -59,6 +62,11 @@ func (s *Server) hello(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
+	dev, err = s.noteCard(r, dev)
+	if err != nil {
+		internal(w, err)
+		return
+	}
 	state := s.deviceState(dev)
 	s.attachUpdate(dev, state)
 	writeJSON(w, http.StatusOK, state)
@@ -76,6 +84,11 @@ func (s *Server) sync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dev, err = s.noteSoftware(r, dev, "", "", "")
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	dev, err = s.noteCard(r, dev)
 	if err != nil {
 		internal(w, err)
 		return
@@ -263,6 +276,98 @@ func (s *Server) assignGroup(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (s *Server) putMargin(w http.ResponseWriter, r *http.Request) {
+	acc, ok := s.requireAccount(w, r)
+	if !ok {
+		return
+	}
+	deviceID, ok := devicePath(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Mode  string `json:"mode"`
+		Text  string `json:"text"`
+		URL   string `json:"url"`
+		Color string `json:"color"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	mode, text, rawURL, color, msg := cleanMargin(body.Mode, body.Text, body.URL, body.Color)
+	if msg != "" {
+		writeErr(w, http.StatusBadRequest, msg)
+		return
+	}
+	if err := s.store.SetDeviceMargin(r.Context(), acc.ID, deviceID, mode, text, rawURL, color); err != nil {
+		if !writeDeviceErr(w, err) {
+			internal(w, err)
+		}
+		return
+	}
+	s.writeDevice(w, r, acc, deviceID)
+}
+
+func (s *Server) putLogUpload(w http.ResponseWriter, r *http.Request) {
+	acc, ok := s.requireAccount(w, r)
+	if !ok {
+		return
+	}
+	deviceID, ok := devicePath(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		On bool `json:"on"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	if err := s.store.SetDeviceLogUpload(r.Context(), acc.ID, deviceID, body.On); err != nil {
+		if !writeDeviceErr(w, err) {
+			internal(w, err)
+		}
+		return
+	}
+	s.writeDevice(w, r, acc, deviceID)
+}
+
+func (s *Server) postDeviceLog(w http.ResponseWriter, r *http.Request) {
+	dev, ok := s.authenticateDevice(w, r)
+	if !ok {
+		return
+	}
+	if dev.AccountID == "" {
+		writeErr(w, http.StatusForbidden, "Gerät ist nicht gekoppelt")
+		return
+	}
+	if !dev.LogUpload {
+		writeErr(w, http.StatusForbidden, "Log-Upload ist aus")
+		return
+	}
+	var body struct {
+		Reason string `json:"reason"`
+		Text   string `json:"text"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, int64(domain.MaxDeviceLogBytes)+4096)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "Ungültige Eingabe")
+		return
+	}
+	reason, text, msg := cleanDeviceLog(body.Reason, body.Text)
+	if msg != "" {
+		writeErr(w, http.StatusBadRequest, msg)
+		return
+	}
+	if err := s.store.SaveDeviceLog(r.Context(), dev.ID, reason, text, s.now()); err != nil {
+		internal(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *Server) putDeviceName(w http.ResponseWriter, r *http.Request) {
 	acc, ok := s.requireAccount(w, r)
 	if !ok {
@@ -348,6 +453,99 @@ func writeDeviceErr(w http.ResponseWriter, err error) bool {
 	return true
 }
 
+const (
+	marginOff     = "off"
+	marginText    = "text"
+	marginQR      = "qr"
+	maxMarginText = 80
+	maxMarginURL  = 300
+)
+
+// cleanMargin prüft Hintergrund, Text und QR. Aus braucht weder Text noch Adresse.
+func cleanMargin(mode, text, rawURL, color string) (string, string, string, string, string) {
+	mode = strings.TrimSpace(mode)
+	text = strings.Join(strings.Fields(text), " ")
+	rawURL = strings.TrimSpace(rawURL)
+	color, colorMsg := cleanMarginColor(color)
+	if colorMsg != "" {
+		return "", "", "", "", colorMsg
+	}
+	switch mode {
+	case "", marginOff:
+		return marginOff, text, rawURL, color, ""
+	case marginText, marginQR:
+	default:
+		return "", "", "", "", "Rand ist ungültig"
+	}
+	if text == "" {
+		return "", "", "", "", "Text für den Rand fehlt"
+	}
+	if utf8.RuneCountInString(text) > maxMarginText {
+		return "", "", "", "", "Text für den Rand ist zu lang"
+	}
+	if mode == marginText {
+		return marginText, text, rawURL, color, ""
+	}
+	if rawURL == "" {
+		return "", "", "", "", "Adresse für den QR-Code fehlt"
+	}
+	if !strings.Contains(rawURL, "://") {
+		rawURL = "https://" + rawURL
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return "", "", "", "", "Adresse für den QR-Code ist ungültig"
+	}
+	if utf8.RuneCountInString(rawURL) > maxMarginURL {
+		return "", "", "", "", "Adresse für den QR-Code ist zu lang"
+	}
+	return marginQR, text, rawURL, color, ""
+}
+
+func marginColor(raw string) string {
+	color, msg := cleanMarginColor(raw)
+	if msg != "" {
+		return "#000000"
+	}
+	return color
+}
+
+func cleanMarginColor(raw string) (string, string) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "#000000", ""
+	}
+	if len(raw) == 7 && raw[0] == '#' {
+		for i := 1; i < 7; i++ {
+			c := raw[i]
+			if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
+				return "", "Hintergrundfarbe ist ungültig"
+			}
+		}
+		return strings.ToLower(raw), ""
+	}
+	return "", "Hintergrundfarbe ist ungültig"
+}
+
+func cleanDeviceLog(reason, text string) (string, string, string) {
+	reason = strings.Join(strings.Fields(reason), " ")
+	text = strings.ReplaceAll(text, "\x00", "")
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return "", "", "Log fehlt"
+	}
+	if len(text) > domain.MaxDeviceLogBytes {
+		return "", "", "Log ist zu groß"
+	}
+	if !utf8.ValidString(text) || !utf8.ValidString(reason) {
+		return "", "", "Log ist ungültig"
+	}
+	if utf8.RuneCountInString(reason) > domain.MaxDeviceLogReason {
+		reason = string([]rune(reason)[:domain.MaxDeviceLogReason])
+	}
+	return reason, text, ""
+}
+
 // cleanDeviceName kürzt Leerzeichen. Ein leerer Name ist erlaubt und löscht die Bezeichnung.
 func cleanDeviceName(raw string) (string, string) {
 	name := strings.Join(strings.Fields(raw), " ")
@@ -405,7 +603,36 @@ func (s *Server) deviceState(dev store.Device) map[string]any {
 		return state
 	}
 	state["group_id"] = dev.GroupID
+	state["log_upload"] = dev.LogUpload
+	putMargin(state, dev)
 	return state
+}
+
+func putMargin(state map[string]any, dev store.Device) {
+	mode := dev.MarginMode
+	color := dev.MarginColor
+	if color == "" {
+		color = "#000000"
+	}
+	text := strings.TrimSpace(dev.MarginText)
+	if mode != "text" && mode != "qr" {
+		mode = "off"
+	}
+	if mode != "off" && text == "" {
+		mode = "off"
+	}
+	if mode == "off" && color == "#000000" {
+		return
+	}
+	item := map[string]any{
+		"mode":  mode,
+		"text":  dev.MarginText,
+		"color": color,
+	}
+	if mode == "qr" && dev.MarginURL != "" {
+		item["url"] = dev.MarginURL
+	}
+	state["margin"] = item
 }
 
 func deviceJSON(dev store.Device, suggestion place.Place) map[string]any {
@@ -434,6 +661,23 @@ func deviceJSON(dev store.Device, suggestion place.Place) map[string]any {
 	if dev.SoftwareBuilt != "" {
 		item["software_built"] = dev.SoftwareBuilt
 	}
+	if dev.DiskFree != nil {
+		item["disk_free_bytes"] = *dev.DiskFree
+	}
+	if dev.DiskTotal != nil {
+		item["disk_total_bytes"] = *dev.DiskTotal
+	}
+	if dev.ImageCount != nil {
+		item["image_count"] = *dev.ImageCount
+	}
+	if dev.VideoCount != nil {
+		item["video_count"] = *dev.VideoCount
+	}
+	item["margin_mode"] = dev.MarginMode
+	item["margin_text"] = dev.MarginText
+	item["margin_url"] = dev.MarginURL
+	item["margin_color"] = dev.MarginColor
+	item["log_upload"] = dev.LogUpload
 	return item
 }
 
@@ -458,6 +702,50 @@ func putScreen(item map[string]any, dev store.Device) {
 		item["screen_width"] = dev.ScreenWidth
 		item["screen_height"] = dev.ScreenHeight
 	}
+}
+
+// noteCard speichert Platz und Medienzahl der Datenpartition. Fehlende Kopffelder bleiben stehen.
+func (s *Server) noteCard(r *http.Request, dev store.Device) (store.Device, error) {
+	free, freeOK := headerCount(r, "X-Screeno-Free")
+	total, totalOK := headerCount(r, "X-Screeno-Total")
+	images, imagesOK := headerCount(r, "X-Screeno-Images")
+	videos, videosOK := headerCount(r, "X-Screeno-Videos")
+	if !freeOK && !totalOK && !imagesOK && !videosOK {
+		return dev, nil
+	}
+	var freeP, totalP, imagesP, videosP *int64
+	if freeOK {
+		freeP = &free
+		dev.DiskFree = freeP
+	}
+	if totalOK {
+		totalP = &total
+		dev.DiskTotal = totalP
+	}
+	if imagesOK {
+		imagesP = &images
+		dev.ImageCount = imagesP
+	}
+	if videosOK {
+		videosP = &videos
+		dev.VideoCount = videosP
+	}
+	if err := s.store.SetCard(r.Context(), dev.ID, freeP, totalP, imagesP, videosP); err != nil {
+		return dev, err
+	}
+	return dev, nil
+}
+
+func headerCount(r *http.Request, name string) (int64, bool) {
+	raw := strings.TrimSpace(r.Header.Get(name))
+	if raw == "" {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n < 0 || n > 1<<52 {
+		return 0, false
+	}
+	return n, true
 }
 
 // noteScreen speichert eine mitgeschickte Bildgröße. Fehlt sie, bleibt der letzte Wert.

@@ -7,6 +7,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{if .Title}}{{.Title}} · Screeno{{else}}Screeno{{end}}</title>
   <link rel="icon" href="/logo.svg" type="image/svg+xml">
+  {{if or (eq .Kind "map") (eq .Kind "devices") (eq .Kind "home")}}<link rel="stylesheet" href="/leaflet/leaflet.css">{{end}}
   <style>
     :root {
       color-scheme: light;
@@ -42,7 +43,7 @@
     a { color: var(--accent); }
     .wrap { max-width: 40rem; margin: 0 auto; padding: 1.4rem 1.2rem 3rem; }
     .wrap.wide { max-width: none; }
-    .bar { display: flex; align-items: center; gap: 0.75rem; margin-bottom: 1.1rem; }
+    .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; margin-bottom: 1.1rem; }
     .brand {
       display: inline-flex;
       align-items: center;
@@ -148,6 +149,19 @@
       border-top: 1px solid var(--line);
     }
     dialog.window .actions button { margin-top: 0; }
+    dialog.window.place { width: min(40rem, calc(100vw - 2rem)); }
+    .place-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.35rem 0.8rem;
+      margin-top: 0.85rem;
+      padding-top: 0.85rem;
+      border-top: 1px solid var(--line);
+    }
+    .place-row h3, .place-row p, .place-row button { margin: 0; }
+    .place-row h3 { flex: 1 1 100%; }
+    .place-row p { flex: 1 1 12rem; }
     button.quiet {
       margin: 0;
       background: transparent;
@@ -172,12 +186,12 @@
     .library { grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr)); }
     .picker { grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr)); }
     .library article, .picker article { border: 1px solid var(--line); border-radius: 10px; padding: 0.55rem; min-width: 0; }
-    .library img, .picker img, .spot img { background: #1c1915; object-fit: contain; border-radius: 6px; }
-    .library img, .picker img { width: 100%; height: 6.75rem; }
+    .library img, .picker img, .spot img, .library video, .picker video, .spot video { background: #1c1915; object-fit: contain; border-radius: 6px; }
+    .library img, .picker img, .library video, .picker video { width: 100%; height: 6.75rem; }
     .picker p { margin: 0.4rem 0 0; font-size: 0.85rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .picker form { margin: 0; }
     .spot { display: flex; gap: 0.8rem; align-items: flex-start; padding: 0.7rem 0; border-bottom: 1px solid var(--line); }
-    .spot img { width: 8rem; height: 4.5rem; flex: none; }
+    .spot img, .spot video { width: 8rem; height: 4.5rem; flex: none; }
     .tools { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; margin-top: 0.45rem; }
     .tools form { margin: 0; display: flex; gap: 0.4rem; align-items: center; }
     .card .tools button { margin-top: 0; }
@@ -196,6 +210,30 @@
     article.device details { margin-top: 0.7rem; }
     article.device details summary { cursor: pointer; }
     .card article.device > form button { margin-top: 0.7rem; }
+    pre.device-log {
+      max-height: 16rem;
+      overflow: auto;
+      margin: 0.55rem 0 0;
+      padding: 0.65rem 0.75rem;
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-size: 0.82rem;
+      line-height: 1.35;
+      background: #f6f3ee;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+    }
+    .map { height: 18rem; margin-top: 0.55rem; border: 1px solid var(--line); border-radius: 10px; }
+    .near-map { height: 22rem; margin-top: 0.7rem; border: 1px solid var(--line); border-radius: 10px; }
+    .pager { display: flex; flex-wrap: wrap; gap: 0.7rem; align-items: baseline; margin-top: 0.9rem; }
+    .guest-links { margin-left: auto; display: flex; gap: 0.8rem; }
+    .guest-links a[aria-current="page"] { font-weight: 650; color: var(--ink); text-decoration: none; }
+    table.list { width: 100%; border-collapse: collapse; margin-top: 0.7rem; }
+    table.list th, table.list td { text-align: left; padding: 0.4rem 0.35rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+    table.list th { font-size: 0.88rem; color: var(--muted); font-weight: 600; }
+    body.map-page { overflow: hidden; }
+    .public-map { position: fixed; inset: 0; }
+    .library .bars { margin: 0.2rem 0 0; font-size: 0.88rem; }
     details.day { border-top: 1px solid var(--line); padding: 0.55rem 0; }
     details.day summary { cursor: pointer; font-weight: 600; }
     details.day h3 { font-size: 1rem; margin: 0.9rem 0 0.2rem; }
@@ -235,15 +273,32 @@
     :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   </style>
 </head>
-<body>
-  <div class="wrap{{if eq .Section "schleife"}} wide{{end}}">
+<body{{if eq .Kind "map"}} class="map-page"{{end}}>
+  {{if eq .Kind "map"}}
+  <div id="firmenkarte" class="public-map" role="application" aria-label="Karte der Betriebe"></div>
+  {{range .Pins}}
+  <div class="pin" hidden data-lat="{{.Lat}}" data-lon="{{.Lon}}" data-title="{{.Title}}"></div>
+  {{end}}
+  {{else}}
+  <div class="wrap{{if or (eq .Kind "home") (eq .Section "schleife") (eq .Section "spielplan")}} wide{{end}}">
     <header class="bar">
       <a class="brand" href="/">
-        <svg class="mark" viewBox="0 0 46 32" aria-hidden="true">
-          <rect x="1.2" y="13.6" width="28" height="16.8" rx="3.2" fill="var(--paper)" stroke="currentColor" stroke-width="1.8"/>
-          <rect x="4.6" y="17" width="14.2" height="9.4" rx="1.6" fill="var(--accent)"/>
-          <rect x="22.4" y="1.2" width="22.2" height="29.2" rx="3.2" fill="var(--paper)" stroke="currentColor" stroke-width="1.8"/>
-          <rect x="26" y="6.2" width="15" height="15" rx="1.6" fill="var(--accent)"/>
+        <svg class="mark" viewBox="106 65 436 346" aria-hidden="true">
+          <defs><clipPath id="mark-disc"><circle cx="279" cy="238" r="164"/></clipPath></defs>
+          <circle cx="279" cy="238" r="168" fill="var(--paper)"/>
+          <g clip-path="url(#mark-disc)" fill="none" stroke="currentColor">
+            <ellipse cx="279" cy="238" rx="164" ry="50" stroke-width="2.2" opacity="0.4"/>
+            <ellipse cx="279" cy="238" rx="116" ry="164" stroke-width="2" opacity="0.18"/>
+            <ellipse cx="279" cy="238" rx="58" ry="164" stroke-width="2.2" opacity="0.4"/>
+          </g>
+          <circle cx="279" cy="238" r="168" fill="none" stroke="currentColor" stroke-width="5"/>
+          <path d="M172 142 Q128 198 158 255 Q214 322 300 338" fill="none" stroke="var(--accent)" stroke-width="4.5" stroke-linecap="round"/>
+          <circle cx="172" cy="142" r="8" fill="var(--accent)"/>
+          <circle cx="158" cy="255" r="8" fill="var(--accent)"/>
+          <rect x="251" y="282" width="185" height="111" rx="18" fill="var(--paper)" stroke="currentColor" stroke-width="5"/>
+          <rect x="272" y="304" width="94" height="62" rx="9" fill="var(--accent)"/>
+          <rect x="390" y="200" width="147" height="193" rx="18" fill="var(--paper)" stroke="currentColor" stroke-width="5"/>
+          <rect x="414" y="233" width="99" height="99" rx="9" fill="var(--accent)"/>
         </svg>
         <span>Screeno</span>
       </a>
@@ -253,12 +308,55 @@
         {{template "csrf" .}}
         <button class="quiet" type="submit">Abmelden</button>
       </form>
+      {{else if or (eq .Kind "home") (eq .Kind "login") (eq .Kind "register")}}
+      <nav class="guest-links">
+        <a href="/anmelden"{{if eq .Kind "login"}} aria-current="page"{{end}}>Anmelden</a>
+        <a href="/registrieren"{{if eq .Kind "register"}} aria-current="page"{{end}}>Konto anlegen</a>
+      </nav>
+      {{end}}
+      {{if .IsAdmin}}
+      <nav class="menu" aria-label="Plattform">
+        <a href="/"{{if eq .AdminNav "kunden"}} aria-current="page"{{end}}>Kunden</a>
+        <a href="/mail"{{if eq .AdminNav "mail"}} aria-current="page"{{end}}>Mailserver</a>
+      </nav>
       {{end}}
     </header>
     <main>
-      {{if and .Error (ne .Kind "message") (not .AdsDialog)}}<p class="error">{{.Error}}</p>{{end}}
+      {{if and .Error (eq .Kind "devices") (not .AdsDialog) (not .PlaceDialog)}}
+      <dialog id="fault" class="window" open>
+        <h2>Das hat nicht geklappt</h2>
+        <p class="error">{{.Error}}</p>
+        <form method="dialog" class="actions">
+          <button type="submit" class="quiet" autofocus>Schließen</button>
+        </form>
+      </dialog>
+      <script>
+        var fault = document.getElementById("fault");
+        if (fault && fault.showModal) {
+          fault.close();
+          fault.showModal();
+        }
+      </script>
+      {{else if and .Error (ne .Kind "message") (not .AdsDialog) (not .PlaceDialog)}}<p class="error">{{.Error}}</p>{{end}}
       {{if .Notice}}<p class="notice">{{.Notice}}</p>{{end}}
-      {{if eq .Kind "setup"}}
+      {{if eq .Kind "home"}}
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <section class="card">
+        <h1>Werbung und Hinweise aus der Umgebung</h1>
+        <p>Screeno spielt eigene Beiträge, lokale Hinweise und Werbung anderer Betriebe auf gewöhnlichen Bildschirmen. Am Schirm hängt ein Raspberry Pi. Der Betrieb pflegt die Inhalte im Browser.</p>
+        <p>Ein Konto braucht kein eigenes Display. Wer nur in der Umgebung werben will, legt das Konto hier an und bestätigt die E-Mail. Ein Pi kann später dazukommen.</p>
+        <p class="muted">Die meisten Plätze gehören dem Betrieb. Freie Stellen füllen zuerst passende fremde Spots, dann Wetter oder ein eigener Beitrag, sonst das Logo.</p>
+        <p><a href="/anmelden">Anmelden</a> · <a href="/registrieren">Konto anlegen</a> · <a href="/karte">Ganze Karte</a></p>
+      </section>
+      <section class="card">
+        <h2>Umgebung, 10 km</h2>
+        <p class="muted" id="near-status">Die Karte sucht den Standort und zeigt Betriebe im Umkreis von 10 km.</p>
+        <div id="umgebung" class="near-map" role="application" aria-label="Karte der Umgebung"></div>
+        {{range .Pins}}
+        <div class="pin" hidden data-lat="{{.Lat}}" data-lon="{{.Lon}}" data-title="{{.Title}}"></div>
+        {{end}}
+      </section>
+      {{else if eq .Kind "setup"}}
       <section class="card">
         <h1>Einrichtung</h1>
         <p class="muted">Beim ersten Start gibt es noch keinen Administrator. Dieses Konto legt die Kunden an und koppelt die Geräte.</p>
@@ -276,6 +374,7 @@
       {{else if eq .Kind "login"}}
       <section class="card">
         <h1>Anmelden</h1>
+        <p class="muted">Kunden und Administrator melden sich hier mit E-Mail und Passwort an.</p>
         <form method="post" action="/anmelden">
           {{template "csrf" .}}
           <label for="email">E-Mail</label>
@@ -284,18 +383,64 @@
           <input id="password" name="password" type="password" autocomplete="current-password" required>
           <button type="submit">Anmelden</button>
         </form>
+        <p class="muted">Noch kein Konto? <a href="/registrieren">Konto anlegen</a></p>
+        <form method="post" action="/bestaetigung">
+          {{template "csrf" .}}
+          <p class="muted">Noch keine Bestätigung erhalten?</p>
+          <label for="confirm-email">E-Mail</label>
+          <input id="confirm-email" name="email" type="email" autocomplete="username" required value="{{.FormEmail}}">
+          <button class="quiet" type="submit">Bestätigung erneut senden</button>
+        </form>
+      </section>
+      {{else if eq .Kind "register"}}
+      <section class="card">
+        <h1>Konto anlegen</h1>
+        <p class="muted">Damit kann der Betrieb werben oder später einen Pi koppeln. Nach dem Anlegen kommt eine Bestätigungsmail. Adresse und Gewerbe setzt er danach auf dem Konto.</p>
+        <form method="post" action="/registrieren">
+          {{template "csrf" .}}
+          <label for="reg-name">Name</label>
+          <input id="reg-name" name="name" autocomplete="name" required value="{{.FormName}}" autofocus>
+          <label for="reg-title">Titel</label>
+          <input id="reg-title" name="title" maxlength="120" autocomplete="organization" value="{{.FormTitle}}" placeholder="Firmenname">
+          <p class="muted">Der Titel steht auf der öffentlichen Karte. Bleibt das Feld leer, gilt der Name.</p>
+          <label for="reg-email">E-Mail</label>
+          <input id="reg-email" name="email" type="email" autocomplete="username" required value="{{.FormEmail}}">
+          <label for="reg-password">Passwort</label>
+          <input id="reg-password" name="password" type="password" autocomplete="new-password" required>
+          <button type="submit">Konto anlegen</button>
+        </form>
+        <p class="muted">Schon ein Konto? <a href="/anmelden">Anmelden</a></p>
       </section>
       {{else if eq .Kind "customers"}}
       <section class="card">
         <h1>Kunden</h1>
-        <p class="muted">Jedes Konto gehört einem Betrieb. Die Geräte hängen danach an diesem Konto.</p>
-        <ul class="plain">
+        <p class="muted">Jedes Konto gehört einem Betrieb. Über den Titel öffnest du das Konto. Der Titel steht auf der <a href="/karte">öffentlichen Karte</a>.</p>
+        <form method="get" action="/" class="inline">
+          <label for="q">Suche <input id="q" name="q" value="{{.Query}}" placeholder="Name, Titel oder E-Mail"></label>
+          <button type="submit">Suchen</button>
+        </form>
+        <p class="muted">{{.Total}} Konten{{if .Query}} zu „{{.Query}}“{{end}}, Seite {{.Page}} von {{.Pages}}.</p>
+        <table class="list">
+          <thead><tr><th>Titel</th><th>Name</th><th>E-Mail</th><th>Stand</th></tr></thead>
+          <tbody>
           {{range .Customers}}
-          <li><a href="/kunden/{{.ID}}">{{.Name}}</a> <span class="muted">{{.Email}}</span></li>
+          <tr>
+            <td><a href="/kunden/{{.ID}}/geraete">{{.Title}}</a></td>
+            <td>{{.Name}}</td>
+            <td>{{.Email}}</td>
+            <td>{{if .Confirmed}}bestätigt{{else}}unbestätigt{{end}}</td>
+          </tr>
           {{else}}
-          <li class="muted">Noch kein Kundenkonto.</li>
+          <tr><td colspan="4" class="muted">{{if $.Query}}Kein Konto passt zur Suche.{{else}}Noch kein Kundenkonto.{{end}}</td></tr>
           {{end}}
-        </ul>
+          </tbody>
+        </table>
+        {{if gt .Pages 1}}
+        <p class="pager">
+          {{if .PrevPage}}<a href="/?q={{.QueryEscaped}}&seite={{.PrevPage}}">Zurück</a>{{end}}
+          {{if .NextPage}}<a href="/?q={{.QueryEscaped}}&seite={{.NextPage}}">Weiter</a>{{end}}
+        </p>
+        {{end}}
       </section>
       <section class="card">
         <h2>Neues Kundenkonto</h2>
@@ -303,6 +448,9 @@
           {{template "csrf" .}}
           <label for="name">Name</label>
           <input id="name" name="name" autocomplete="off" required value="{{.FormName}}">
+          <label for="title">Titel</label>
+          <input id="title" name="title" maxlength="120" autocomplete="organization" value="{{.FormTitle}}" placeholder="Firmenname">
+          <p class="muted">Der Titel steht auf der öffentlichen Karte. Bleibt das Feld leer, gilt der Name.</p>
           <label for="email">E-Mail</label>
           <input id="email" name="email" type="email" autocomplete="off" required value="{{.FormEmail}}">
           <label for="password">Passwort</label>
@@ -310,16 +458,82 @@
           <button type="submit">Kundenkonto anlegen</button>
         </form>
       </section>
+      {{else if eq .Kind "mail"}}
+      <section class="card">
+        <h1>Mailserver</h1>
+        <p class="muted">Darüber geht die Bestätigungsmail, wenn sich ein Kunde selbst anlegt. Ohne diese Angaben bleibt die Selbstregistrierung zu.</p>
+        <form method="post" action="/mail">
+          {{template "csrf" .}}
+          <label for="mail-host">Host</label>
+          <input id="mail-host" name="host" autocomplete="off" required value="{{.MailHost}}">
+          <label for="mail-port">Port</label>
+          <input id="mail-port" name="port" inputmode="numeric" required value="{{.MailPort}}">
+          <label for="mail-user">Benutzername</label>
+          <input id="mail-user" name="username" autocomplete="off" value="{{.MailUsername}}">
+          <label for="mail-password">Passwort</label>
+          <input id="mail-password" name="password" type="password" autocomplete="new-password" placeholder="{{if .MailPasswordOn}}unverändert lassen{{end}}">
+          <label for="mail-sender">Absender</label>
+          <input id="mail-sender" name="sender" type="email" autocomplete="off" required value="{{.MailSender}}">
+          <label for="mail-tls">Verschlüsselung</label>
+          <select id="mail-tls" name="tls_mode">
+            <option value="starttls"{{if eq .MailTLS "starttls"}} selected{{end}}>STARTTLS</option>
+            <option value="tls"{{if eq .MailTLS "tls"}} selected{{end}}>TLS</option>
+            <option value="none"{{if eq .MailTLS "none"}} selected{{end}}>ohne</option>
+          </select>
+          <button type="submit">Mailserver speichern</button>
+        </form>
+      </section>
       {{else if eq .Kind "devices"}}
       <section class="card">
-        {{if .IsAdmin}}<p class="back"><a href="/">Alle Kunden</a></p>{{end}}
-        <h1>{{.Focus.Name}}</h1>
-        <p class="muted">{{.Focus.Email}}</p>
+        {{if .IsAdmin}}<p class="back"><a href="/">Alle Kunden</a></p>
+        <p class="muted">Du siehst das Konto dieses Kunden.</p>{{end}}
+        <h1>{{.Focus.Title}}</h1>
+        <p class="muted">{{.Focus.Name}} · {{.Focus.Email}}</p>
+        <form method="post" action="{{.TitleAction}}">
+          {{template "csrf" .}}
+          <label for="title">Titel</label>
+          <input id="title" name="title" maxlength="120" required value="{{.Focus.Title}}">
+          <button type="submit">Titel speichern</button>
+        </form>
+        <div class="place-row">
+          <h3>Adresse</h3>
+          <p>{{if .AccountPlace}}{{.AccountAddress}}{{else}}Noch keine Adresse{{end}}</p>
+          <button type="button" class="quiet" commandfor="place-konto" command="show-modal">{{if .AccountPlace}}Ändern{{else}}Setzen{{end}}</button>
+        </div>
+        <p class="muted">Die Adresse steht auf der öffentlichen Karte, solange kein Gerät einen eigenen Standort hat. Neue Geräte übernehmen sie als Vorschlag.</p>
+        <dialog id="place-konto" class="window place"{{if eq .PlaceDialog "konto"}} open{{end}}>
+          <form method="post" action="{{.PlaceAction}}">
+            {{template "csrf" .}}
+            <h2>Adresse</h2>
+            {{if and .Error (eq .PlaceDialog "konto")}}<p class="error">{{.Error}}</p>{{end}}
+            <p class="muted">Auf die Karte tippen setzt die Koordinaten. Die Adresse kommt vom Kartenpunkt und lässt sich ändern.</p>
+            <label for="address-konto">Adresse <input id="address-konto" name="address" maxlength="200" autocomplete="street-address" value="{{.AccountAddress}}" placeholder="Adresse des Betriebs" required></label>
+            <div class="map" id="map-konto" data-lat="{{.AccountMapLat}}" data-lon="{{.AccountMapLon}}" data-zoom="{{.AccountMapZoom}}" data-placed="{{if .AccountLat}}1{{end}}"></div>
+            <input type="hidden" name="latitude" id="lat-konto" value="{{.AccountLat}}">
+            <input type="hidden" name="longitude" id="lon-konto" value="{{.AccountLon}}">
+            <label for="zone-konto">Zeitzone <input id="zone-konto" name="timezone" maxlength="64" autocomplete="off" value="{{.AccountZone}}"></label>
+            <div class="actions">
+              <button type="submit">Adresse speichern</button>
+              <button type="button" class="quiet" commandfor="place-konto" command="close">Schließen</button>
+            </div>
+          </form>
+        </dialog>
+        {{if eq .PlaceDialog "konto"}}
+        <script>
+          var placeDialog = document.getElementById("place-konto");
+          if (placeDialog && placeDialog.showModal) {
+            placeDialog.close();
+            placeDialog.showModal();
+          }
+        </script>
+        {{end}}
         <nav class="menu" aria-label="Bereich">
           <a href="{{.MenuBase}}/geraete"{{if eq .Section "geraete"}} aria-current="page"{{end}}>Geräte</a>
           <a href="{{.MenuBase}}/bilder"{{if eq .Section "bilder"}} aria-current="page"{{end}}>Bilder</a>
           <a href="{{.MenuBase}}/schleife"{{if eq .Section "schleife"}} aria-current="page"{{end}}>Schleife</a>
+          <a href="{{.MenuBase}}/spielplan"{{if eq .Section "spielplan"}} aria-current="page"{{end}}>Spielplan</a>
           <a href="{{.MenuBase}}/werbung"{{if eq .Section "werbung"}} aria-current="page"{{end}}>Werbung</a>
+          <a href="{{.MenuBase}}/rand"{{if eq .Section "rand"}} aria-current="page"{{end}}>Rand</a>
         </nav>
         <details class="day"{{if eq .Error "Bitte das Löschen bestätigen."}} open{{end}}>
           <summary>Konto löschen</summary>
@@ -423,13 +637,13 @@
       {{else if eq .Section "bilder"}}
       <section class="card">
         <h2>Bilder</h2>
-        <p class="muted">JPEG oder PNG. Daraus entsteht die Fassung {{.LandW}}×{{.LandH}}. Ein hochkantes Bild bekommt zusätzlich {{.PortW}}×{{.PortH}}. Größere Bilder werden vor dem Hochladen darauf verkleinert.</p>
+        <p class="muted">JPEG, PNG oder MP4. Daraus entsteht die Fassung {{.LandW}}×{{.LandH}}. Ein hochkantes Bild oder Video bekommt zusätzlich {{.PortW}}×{{.PortH}}. Ein Video ist stumm, höchstens 30 Sekunden, und seine Länge ist die Spieldauer. Größere Bilder werden vor dem Hochladen darauf verkleinert. Neben der Bildgröße steht der freie Rand auf den gemeldeten Bildschirmen.</p>
         <form class="drop" data-drop method="post" action="{{.UploadAction}}" enctype="multipart/form-data" data-land-w="{{.LandW}}" data-land-h="{{.LandH}}" data-port-w="{{.PortW}}" data-port-h="{{.PortH}}">
           {{template "csrf" .}}
           <label class="drop-target">
-            <span>Bilder hierher ziehen oder auswählen</span>
-            <span class="muted">JPEG oder PNG, auch mehrere</span>
-            <input id="file" name="file" type="file" accept="image/jpeg,image/png,.jpg,.jpeg,.png" multiple required>
+            <span>Bilder und Videos hierher ziehen oder auswählen</span>
+            <span class="muted">JPEG, PNG oder MP4, auch mehrere</span>
+            <input id="file" name="file" type="file" accept="image/jpeg,image/png,video/mp4,.jpg,.jpeg,.png,.mp4" multiple required>
           </label>
           <button type="submit">Hochladen</button>
         </form>
@@ -472,33 +686,43 @@
             form.addEventListener("submit", function (e) {
               if (form.dataset.fitted === "1") return;
               if (!input || !input.files || !input.files.length) return;
-              if (typeof createImageBitmap !== "function" || typeof DataTransfer !== "function") return;
+              var files = Array.prototype.slice.call(input.files);
+              var needsFit = false;
+              for (var n = 0; n < files.length; n++) {
+                if (fitType(files[n])) { needsFit = true; break; }
+              }
+              if (!needsFit || typeof createImageBitmap !== "function" || typeof DataTransfer !== "function") {
+                if (button) button.textContent = "Wird hochgeladen…";
+                return;
+              }
               e.preventDefault();
               if (button) {
                 button.disabled = true;
                 button.textContent = "Wird verkleinert…";
               }
-              var files = Array.prototype.slice.call(input.files);
               fitFiles(files, landW, landH, portW, portH).then(function (fitted) {
-                var transfer = new DataTransfer();
-                for (var i = 0; i < fitted.length; i++) transfer.items.add(fitted[i]);
-                input.files = transfer.files;
-                form.dataset.fitted = "1";
-                if (button) {
-                  button.disabled = false;
-                  button.textContent = buttonLabel;
+                var changed = false;
+                for (var i = 0; i < fitted.length; i++) {
+                  if (fitted[i] !== files[i]) { changed = true; break; }
                 }
-                if (form.requestSubmit) form.requestSubmit();
-                else form.submit();
+                if (changed) {
+                  var transfer = new DataTransfer();
+                  for (var j = 0; j < fitted.length; j++) transfer.items.add(fitted[j]);
+                  input.files = transfer.files;
+                }
+                sendUpload();
               }).catch(function () {
+                sendUpload();
+              });
+              function sendUpload() {
                 form.dataset.fitted = "1";
                 if (button) {
                   button.disabled = false;
-                  button.textContent = buttonLabel;
+                  button.textContent = "Wird hochgeladen…";
                 }
                 if (form.requestSubmit) form.requestSubmit();
                 else form.submit();
-              });
+              }
             });
           })();
           function fitFiles(files, landW, landH, portW, portH) {
@@ -549,6 +773,7 @@
             return Math.min(dw / sw, dh / sh);
           }
           function fitType(file) {
+            if (file.type === "video/mp4" || /\.mp4$/i.test(file.name || "")) return "";
             if (file.type === "image/png" || /\.png$/i.test(file.name || "")) return "image/png";
             if (file.type === "image/jpeg" || /\.jpe?g$/i.test(file.name || "")) return "image/jpeg";
             return "";
@@ -558,16 +783,22 @@
         <div class="library">
           {{range .Media}}
           <article>
-            <img src="{{.Preview}}" alt="{{.Name}}">
+            {{template "thumb" .}}
             <p>{{.Name}}</p>
-            <p class="muted">{{.Width}}×{{.Height}}{{if .Portrait}}, auch hochkant{{end}}</p>
+            <p class="muted">{{.Width}}×{{.Height}}{{if .Portrait}}, auch hochkant{{end}}{{if .Video}}, {{.Length}}{{end}}</p>
+            {{if .BarNote}}<p class="muted bars">{{.BarNote}}</p>{{end}}
+            {{range .Bars}}<p class="muted bars">{{.}}</p>{{end}}
             <form method="post" action="{{$.LoopAction}}">
               {{template "csrf" $}}
               <input type="hidden" name="op" value="add">
               <input type="hidden" name="media_id" value="{{.ID}}">
               <div class="tools">
+                {{if .Video}}
+                <button type="submit">In die Schleife</button>
+                {{else}}
                 <label>Sekunden <input class="seconds" type="number" name="seconds" min="1" max="30" value="10" required></label>
                 <button type="submit">In die Schleife</button>
+                {{end}}
               </div>
             </form>
           </article>
@@ -580,7 +811,7 @@
       {{else if eq .Section "schleife"}}
       <section class="card">
         <h2>Schleifen</h2>
-        <p class="muted">Jede Schleife hat einen Namen und gehört zur Gruppe {{.GroupName}}. Die Bilder stehen nur hier. Ein Wochentag wählt danach nur den Namen. Die Geräte holen den Plan bei der nächsten Verbindung.</p>
+        <p class="muted">Jede Schleife hat einen Namen und gehört zur Gruppe {{.GroupName}}. Die Bilder stehen nur hier. Im Spielplan wählt ein Wochentag oder eine Uhrzeit den Namen.</p>
         {{range .Playlists}}
         <details class="day"{{if .Open}} open{{end}}>
           <summary>{{.Name}}</summary>
@@ -611,6 +842,36 @@
           <button type="submit">Schleife anlegen</button>
         </form>
       </section>
+      {{else if eq .Section "rand"}}
+      <section class="card">
+        <h2>Rand</h2>
+        <p class="muted">Passt ein Spot nicht auf den ganzen Schirm, füllt die Hintergrundfarbe die freie Fläche. Text und QR-Code erscheinen nur, wenn der freie Streifen groß genug ist. Das Spotbild selbst bleibt frei. Den freien Rand jedes Bildes zeigt die Bilderseite.</p>
+        {{range .Devices}}
+        <article class="device">
+          <h3{{if not .Name}} class="muted"{{end}}>{{if .Name}}{{.Name}}{{else}}Ohne Namen{{end}}</h3>
+          <p class="muted meta">{{.Size}} · {{.Orientation}}</p>
+          <form method="post" action="{{$.MarginAction}}">
+            {{template "csrf" $}}
+            <input type="hidden" name="op" value="margin">
+            <input type="hidden" name="device_id" value="{{.ID}}">
+            <label for="margin-color-{{.ID}}">Hintergrund <input id="margin-color-{{.ID}}" type="color" name="color" value="{{.MarginColor}}"></label>
+            <label for="margin-mode-{{.ID}}">Freie Balken
+              <select id="margin-mode-{{.ID}}" name="mode">
+                <option value="off"{{if eq .MarginMode "off"}} selected{{end}}>Nur Hintergrund</option>
+                <option value="text"{{if .MarginTextOn}} selected{{end}}>Eigener Text</option>
+                <option value="qr"{{if .MarginQROn}} selected{{end}}>Text und QR-Code</option>
+              </select>
+            </label>
+            <label for="margin-text-{{.ID}}">Text <input id="margin-text-{{.ID}}" name="text" maxlength="80" autocomplete="off" value="{{.MarginText}}" placeholder="zum Beispiel Mittagstisch 11–14 Uhr"></label>
+            <label for="margin-url-{{.ID}}">Adresse für den QR-Code <input id="margin-url-{{.ID}}" name="url" maxlength="300" autocomplete="off" value="{{.MarginURL}}" placeholder="https://…"></label>
+            <button type="submit">Rand speichern</button>
+          </form>
+        </article>
+        {{else}}
+        <p class="muted">Noch kein Gerät an diesem Konto.</p>
+        {{end}}
+      </section>
+      {{else if eq .Section "spielplan"}}
       <section class="card">
         <h2>Wochentage</h2>
         <p class="muted">Jedem Tag eine Schleife geben. „Wie Vortag“ übernimmt den vorherigen Tag, samt seiner Uhrzeiten. Eine Uhrzeit spielt von ihrem Anfang bis vor ihrem Ende eine andere Schleife und endet am selben Tag.</p>
@@ -625,7 +886,7 @@
         {{$period := .}}
         <details class="day" open>
           <summary>{{.Name}}, {{.Start}} bis {{.End}}</summary>
-          <form method="post" action="{{$.LoopAction}}" class="inline">
+          <form method="post" action="{{$.PlanAction}}" class="inline">
             {{template "csrf" $}}
             <input type="hidden" name="op" value="period-save">
             <input type="hidden" name="plan_id" value="{{.ID}}">
@@ -643,7 +904,7 @@
           {{range .Days}}
           {{template "weekday" .}}
           {{end}}
-          <form method="post" action="{{$.LoopAction}}">
+          <form method="post" action="{{$.PlanAction}}">
             {{template "csrf" $}}
             <input type="hidden" name="op" value="period-delete">
             <input type="hidden" name="plan_id" value="{{.ID}}">
@@ -653,7 +914,7 @@
         {{else}}
         <p class="muted">Noch kein Zeitraum.</p>
         {{end}}
-        <form method="post" action="{{.LoopAction}}" class="inline">
+        <form method="post" action="{{.PlanAction}}" class="inline">
           {{template "csrf" .}}
           <input type="hidden" name="op" value="period">
           <label>Name <input name="name" maxlength="120" required></label>
@@ -674,7 +935,19 @@
         {{range .Devices}}
         <article class="device">
           <h3{{if not .Name}} class="muted"{{end}}>{{if .Name}}{{.Name}}{{else}}Ohne Namen{{end}}</h3>
-          <p class="muted meta">Kennung <code>{{.ID}}</code> · {{if .Group}}{{.Group}}{{else}}—{{end}} · {{.Size}} · {{.Orientation}} · {{.Version}} · {{.Seen}}</p>
+          <p class="muted meta">Kennung <code>{{.ID}}</code> · {{if .Group}}{{.Group}}{{else}}—{{end}} · {{.Size}} · {{.Orientation}} · {{if .PlaceSet}}{{.Address}} · {{end}}{{.Version}} · {{.Seen}}</p>
+          {{if .Storage}}<p class="muted">{{.Storage}}</p>{{end}}
+          {{if .UpdateTo}}
+          <p class="muted">Stand {{.UpdateTo}} ist veröffentlicht. {{if .UpdateReady}}Das Gerät holt ihn beim nächsten Kontakt.{{else}}Das Gerät holt ihn in der Nacht.{{end}}</p>
+          {{if not .UpdateReady}}
+          <form method="post" action="{{$.DeviceAction}}">
+            {{template "csrf" $}}
+            <input type="hidden" name="op" value="update">
+            <input type="hidden" name="device_id" value="{{.ID}}">
+            <button type="submit">Jetzt aktualisieren</button>
+          </form>
+          {{end}}
+          {{end}}
           <form method="post" action="{{$.DeviceAction}}" class="inline">
             {{template "csrf" $}}
             <input type="hidden" name="op" value="name">
@@ -682,6 +955,67 @@
             <label for="name-{{.ID}}">Name <input id="name-{{.ID}}" class="device-name" name="name" maxlength="120" autocomplete="off" value="{{.Name}}" placeholder="zum Beispiel Theke"></label>
             <button type="submit">Speichern</button>
           </form>
+          <form method="post" action="{{$.DeviceAction}}" class="inline">
+            {{template "csrf" $}}
+            <input type="hidden" name="op" value="orientation">
+            <input type="hidden" name="device_id" value="{{.ID}}">
+            <label for="lage-{{.ID}}">Ausrichtung
+              <select id="lage-{{.ID}}" name="lage">
+                <option value="landscape"{{if eq .Lage "landscape"}} selected{{end}}>Quer</option>
+                <option value="landscape-top"{{if eq .Lage "landscape-top"}} selected{{end}}>Quer, überkopf</option>
+                <option value="portrait-left"{{if eq .Lage "portrait-left"}} selected{{end}}>Hochkant, linke Kante unten</option>
+                <option value="portrait-right"{{if eq .Lage "portrait-right"}} selected{{end}}>Hochkant, rechte Kante unten</option>
+              </select>
+            </label>
+            <button type="submit">Ausrichtung speichern</button>
+          </form>
+          <div class="place-row">
+            <h3>Standort</h3>
+            <p>{{if .PlaceSet}}{{.Address}}{{else}}Noch kein Standort{{end}}</p>
+            <button type="button" class="quiet" commandfor="place-{{.ID}}" command="show-modal">{{if .PlaceSet}}Ändern{{else}}Setzen{{end}}</button>
+          </div>
+          <dialog id="place-{{.ID}}" class="window place"{{if eq $.PlaceDialog .ID}} open{{end}}>
+            <form method="post" action="{{$.DeviceAction}}">
+              {{template "csrf" $}}
+              <input type="hidden" name="op" value="location">
+              <input type="hidden" name="device_id" value="{{.ID}}">
+              <h2>Standort</h2>
+              {{if and $.Error (eq $.PlaceDialog .ID)}}<p class="error">{{$.Error}}</p>{{end}}
+              <p class="muted">Auf die Karte tippen setzt die Koordinaten. Die Adresse kommt vom Kartenpunkt und lässt sich ändern.</p>
+              <label for="address-{{.ID}}">Adresse <input id="address-{{.ID}}" name="address" maxlength="200" autocomplete="street-address" value="{{.Address}}" placeholder="Adresse, an der das Gerät steht" required></label>
+              <div class="map" id="map-{{.ID}}" data-lat="{{.MapLat}}" data-lon="{{.MapLon}}" data-zoom="{{.MapZoom}}" data-placed="{{if .Latitude}}1{{end}}"></div>
+              <input type="hidden" name="latitude" id="lat-{{.ID}}" value="{{.Latitude}}">
+              <input type="hidden" name="longitude" id="lon-{{.ID}}" value="{{.Longitude}}">
+              <label for="zone-{{.ID}}">Zeitzone <input id="zone-{{.ID}}" name="timezone" maxlength="64" autocomplete="off" value="{{.Timezone}}"></label>
+              <div class="actions">
+                <button type="submit">Standort speichern</button>
+                <button type="button" class="quiet" commandfor="place-{{.ID}}" command="close">Schließen</button>
+              </div>
+            </form>
+          </dialog>
+          {{if eq $.PlaceDialog .ID}}
+          <script>
+            var placeDialog = document.getElementById("place-{{.ID}}");
+            if (placeDialog && placeDialog.showModal) {
+              placeDialog.close();
+              placeDialog.showModal();
+            }
+          </script>
+          {{end}}
+          <form method="post" action="{{$.DeviceAction}}">
+            {{template "csrf" $}}
+            <input type="hidden" name="op" value="logs">
+            <input type="hidden" name="device_id" value="{{.ID}}">
+            <label class="check"><input type="checkbox" name="log_upload" value="ja"{{if .LogUpload}} checked{{end}}> Bei Fehlern das Log hochladen</label>
+            <p class="muted">Das Gerät schickt dann bei Fehlern einen Ausschnitt seines Logs. Voreingestellt ist das aus. Im Log können Gerätenamen und Netznamen stehen.</p>
+            <button type="submit">Log-Upload speichern</button>
+          </form>
+          {{if .LogText}}
+          <details>
+            <summary>Letztes Log{{if .LogWhen}}, {{.LogWhen}}{{end}}{{if .LogReason}} · {{.LogReason}}{{end}}</summary>
+            <pre class="device-log">{{.LogText}}</pre>
+          </details>
+          {{end}}
           {{if .Names}}
           <details{{if not .Name}} open{{end}}>
             <summary>Bisherigen Namen zuordnen</summary>
@@ -730,6 +1064,155 @@
       {{end}}
     </main>
   </div>
+  {{end}}
+  {{if eq .Kind "home"}}
+  <script src="/leaflet/leaflet.js"></script>
+  <script>
+    var map = L.map("umgebung");
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 19,
+      attribution: "&copy; OpenStreetMap contributors",
+      referrerPolicy: "strict-origin-when-cross-origin"
+    }).addTo(map);
+    var pins = [];
+    document.querySelectorAll(".pin").forEach(function (el) {
+      pins.push({
+        lat: parseFloat(el.getAttribute("data-lat")),
+        lon: parseFloat(el.getAttribute("data-lon")),
+        title: el.getAttribute("data-title") || ""
+      });
+    });
+    function meters(a, b, c, d) {
+      var r = 6371000;
+      var p1 = a * Math.PI / 180, p2 = c * Math.PI / 180;
+      var dp = (c - a) * Math.PI / 180, dl = (d - b) * Math.PI / 180;
+      var h = Math.sin(dp / 2) * Math.sin(dp / 2) + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) * Math.sin(dl / 2);
+      return 2 * r * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+    }
+    function showNear(lat, lon) {
+      map.setView([lat, lon], 12);
+      L.circle([lat, lon], { radius: 10000, color: "#1f6b4a", weight: 2, fillOpacity: 0.06 }).addTo(map);
+      var n = 0;
+      pins.forEach(function (pin) {
+        if (meters(lat, lon, pin.lat, pin.lon) > 10000) return;
+        n += 1;
+        var marker = L.marker([pin.lat, pin.lon]).addTo(map);
+        var label = document.createElement("span");
+        label.textContent = pin.title;
+        marker.bindTooltip(label, { permanent: true, direction: "top", offset: [0, -12] });
+      });
+      var status = document.getElementById("near-status");
+      if (status) status.textContent = n ? (n + (n === 1 ? " Betrieb" : " Betriebe") + " im Umkreis von 10 km.") : "Im Umkreis von 10 km ist noch kein Betrieb auf der Karte.";
+    }
+    function showAll() {
+      var bounds = [];
+      pins.forEach(function (pin) {
+        var marker = L.marker([pin.lat, pin.lon]).addTo(map);
+        var label = document.createElement("span");
+        label.textContent = pin.title;
+        marker.bindTooltip(label, { permanent: true, direction: "top", offset: [0, -12] });
+        bounds.push([pin.lat, pin.lon]);
+      });
+      if (bounds.length) map.fitBounds(bounds, { padding: [36, 36], maxZoom: 13 });
+      else map.setView([51.16, 10.45], 6);
+      var status = document.getElementById("near-status");
+      if (status) status.textContent = "Standort nicht verfügbar. Die Karte zeigt alle Betriebe.";
+    }
+    if (navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(function (pos) {
+        showNear(pos.coords.latitude, pos.coords.longitude);
+      }, showAll, { timeout: 8000, maximumAge: 300000 });
+    } else {
+      showAll();
+    }
+    setTimeout(function () { map.invalidateSize(); }, 0);
+  </script>
+  {{else if eq .Kind "map"}}
+  <script src="/leaflet/leaflet.js"></script>
+  <script>
+    var map = L.map("firmenkarte");
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 19,
+      attribution: "&copy; OpenStreetMap contributors",
+      referrerPolicy: "strict-origin-when-cross-origin"
+    }).addTo(map);
+    var bounds = [];
+    document.querySelectorAll(".pin").forEach(function (el) {
+      var lat = parseFloat(el.getAttribute("data-lat"));
+      var lon = parseFloat(el.getAttribute("data-lon"));
+      var title = el.getAttribute("data-title") || "";
+      var marker = L.marker([lat, lon]).addTo(map);
+      var label = document.createElement("span");
+      label.textContent = title;
+      marker.bindTooltip(label, { permanent: true, direction: "top", offset: [0, -12] });
+      bounds.push([lat, lon]);
+    });
+    if (bounds.length) map.fitBounds(bounds, { padding: [48, 48], maxZoom: 14 });
+    else map.setView([51.16, 10.45], 6);
+    setTimeout(function () { map.invalidateSize(); }, 0);
+  </script>
+  {{else if eq .Kind "devices"}}
+  <script src="/leaflet/leaflet.js"></script>
+  <script>
+    var maps = {};
+    function ensureMap(el) {
+      var id = el.id.slice(4);
+      if (maps[id]) {
+        maps[id].invalidateSize();
+        return;
+      }
+      var lat = parseFloat(el.getAttribute("data-lat"));
+      var lon = parseFloat(el.getAttribute("data-lon"));
+      var zoom = parseInt(el.getAttribute("data-zoom"), 10) || 6;
+      var map = L.map(el).setView([lat, lon], zoom);
+      maps[id] = map;
+      L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        maxZoom: 19,
+        attribution: "&copy; OpenStreetMap contributors",
+        referrerPolicy: "strict-origin-when-cross-origin"
+      }).addTo(map);
+      var marker = null;
+      function place(nextLat, nextLon, lookup) {
+        document.getElementById("lat-" + id).value = nextLat.toFixed(6);
+        document.getElementById("lon-" + id).value = nextLon.toFixed(6);
+        if (marker) marker.setLatLng([nextLat, nextLon]);
+        else marker = L.marker([nextLat, nextLon]).addTo(map);
+        if (!lookup) return;
+        fetch("/ort?breite=" + encodeURIComponent(nextLat.toFixed(6)) + "&laenge=" + encodeURIComponent(nextLon.toFixed(6)))
+          .then(function (res) { return res.ok ? res.json() : { address: "" }; })
+          .then(function (body) {
+            if (body && body.address) document.getElementById("address-" + id).value = body.address;
+          })
+          .catch(function () {});
+      }
+      if (el.getAttribute("data-placed")) place(lat, lon, false);
+      map.on("click", function (ev) { place(ev.latlng.lat, ev.latlng.lng, true); });
+      setTimeout(function () { map.invalidateSize(); }, 0);
+    }
+    document.querySelectorAll("dialog.place").forEach(function (dialog) {
+      dialog.addEventListener("toggle", function () {
+        if (!dialog.open) return;
+        var el = dialog.querySelector(".map");
+        if (el) ensureMap(el);
+      });
+      if (dialog.open) {
+        var el = dialog.querySelector(".map");
+        if (el) ensureMap(el);
+      }
+    });
+    if (!("commandForElement" in HTMLButtonElement.prototype)) {
+      document.querySelectorAll("button[commandfor^='place-']").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var dialog = document.getElementById(btn.getAttribute("commandfor"));
+          if (!dialog) return;
+          if (btn.getAttribute("command") === "close") dialog.close();
+          else if (dialog.showModal) dialog.showModal();
+          else dialog.setAttribute("open", "");
+        });
+      });
+    }
+  </script>
+  {{end}}
 </body>
 </html>
 {{end}}
@@ -780,13 +1263,19 @@
   {{end}}
 </details>
 {{end}}
+{{define "thumb"}}
+{{if .Video}}<video src="{{.Preview}}" muted playsinline preload="metadata"></video>{{else}}<img src="{{.Preview}}" alt="{{.Name}}">{{end}}
+{{end}}
 {{define "loopEditor"}}
 {{if .Items}}
 {{range .Items}}
 <div class="spot">
-  <img src="{{.Preview}}" alt="{{.Name}}">
+  {{template "thumb" .}}
   <div>
     <p>{{.Name}}</p>
+    {{if .Video}}
+    <p class="muted">{{.Length}}</p>
+    {{else}}
     <form method="post" action="{{$.Action}}" class="tools">
       {{template "csrf" $}}
       <input type="hidden" name="op" value="duration">
@@ -799,6 +1288,7 @@
       <label>Sekunden <input class="seconds" type="number" name="seconds" min="1" max="30" value="{{.Seconds}}" required></label>
       <button type="submit">Speichern</button>
     </form>
+    {{end}}
     <div class="tools">
       {{if not .First}}
       <form method="post" action="{{$.Action}}">
@@ -859,7 +1349,7 @@
 <div class="picker">
   {{range .Media}}
   <article>
-    <img src="{{.Preview}}" alt="{{.Name}}">
+    {{template "thumb" .}}
     <p title="{{.Name}}">{{.Name}}</p>
     <form method="post" action="{{$.Action}}">
       {{template "csrf" $}}
@@ -871,8 +1361,12 @@
       <input type="hidden" name="playlist_id" value="{{$.PlaylistID}}">
       <input type="hidden" name="media_id" value="{{.ID}}">
       <div class="tools">
+        {{if .Video}}
+        <button type="submit">Hinzufügen</button>
+        {{else}}
         <label>Sekunden <input class="seconds" type="number" name="seconds" min="1" max="30" value="10" required></label>
         <button type="submit">Hinzufügen</button>
+        {{end}}
       </div>
     </form>
   </article>

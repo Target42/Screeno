@@ -208,7 +208,7 @@ install_host_tools() {
     qemu-user-static \
     gcc-aarch64-linux-gnu \
     libc6-dev-arm64-cross \
-    openssl fdisk file gawk python3 \
+    openssl fdisk file gawk python3 initramfs-tools-core \
     openssh-client \
     build-essential pkg-config
   if ! command -v rustup >/dev/null 2>&1; then
@@ -252,6 +252,91 @@ fetch_base() {
   printf '%s  %s\n' "$BASE_IMG_SHA256" "$WORK/base.img" | sha256sum -c -
 }
 
+# Plymouth zeigt das Logo, sobald die Grafikausgabe steht. Das Thema liegt im
+# Initramfs, damit es vor dem Player da ist. Die Dateien auf der Systempartition
+# bleiben für den laufenden Stand.
+install_boot_logo() {
+  local theme=$SYS/usr/share/plymouth/themes/screeno
+  mount --bind "$BOOT" "$SYS/boot/firmware"
+  mounts+=("$SYS/boot/firmware")
+  mount -t proc proc "$SYS/proc"
+  mounts+=("$SYS/proc")
+  mount -t sysfs sysfs "$SYS/sys"
+  mounts+=("$SYS/sys")
+  mount --bind /dev "$SYS/dev"
+  mounts+=("$SYS/dev")
+  if [ -d /dev/pts ]; then
+    mount --bind /dev/pts "$SYS/dev/pts"
+    mounts+=("$SYS/dev/pts")
+  fi
+  if ! chroot "$SYS" sh -c 'command -v plymouth >/dev/null'; then
+    rm -f "$SYS/etc/resolv.conf"
+    cp /etc/resolv.conf "$SYS/etc/resolv.conf"
+    mount --bind /etc/resolv.conf "$SYS/etc/resolv.conf"
+    mounts+=("$SYS/etc/resolv.conf")
+    chroot "$SYS" apt-get update
+    # plymouthd.conf legt erst das Paket an. Eine eigene Datei davor lässt
+    # dpkg nach einer Antwort fragen, und der Bau hat keine.
+    chroot "$SYS" env DEBIAN_FRONTEND=noninteractive \
+      apt-get install -y --no-install-recommends \
+      -o Dpkg::Options::=--force-confdef \
+      -o Dpkg::Options::=--force-confold \
+      plymouth
+    umount "$SYS/etc/resolv.conf"
+    rm -f "$SYS/etc/resolv.conf"
+    ln -sfn /run/NetworkManager/resolv.conf "$SYS/etc/resolv.conf"
+    rm -rf "$SYS/var/lib/apt/lists"/*
+    local kept=() m
+    for m in "${mounts[@]+"${mounts[@]}"}"; do
+      [ "$m" = "$SYS/etc/resolv.conf" ] || kept+=("$m")
+    done
+    mounts=("${kept[@]+"${kept[@]}"}")
+  fi
+  install -d -m 0755 "$theme" "$SYS/etc/plymouth" "$SYS/etc/initramfs-tools"
+  install -m 0644 "$ROOT/image/plymouth/screeno.plymouth" "$theme/screeno.plymouth"
+  install -m 0644 "$ROOT/image/plymouth/screeno.script" "$theme/screeno.script"
+  install -m 0644 "$ROOT/brand/logo.png" "$theme/logo.png"
+  ln -sfn screeno/screeno.plymouth "$SYS/usr/share/plymouth/themes/default.plymouth"
+  cat > "$SYS/etc/plymouth/plymouthd.conf" <<'EOF'
+[Daemon]
+Theme=screeno
+ShowDelay=0
+DeviceTimeout=30
+EOF
+  install -d -m 0755 "$SYS/etc/systemd/system/plymouth-quit.service.d"
+  install -m 0644 "$ROOT/image/systemd/plymouth-quit-screeno.conf" \
+    "$SYS/etc/systemd/system/plymouth-quit.service.d/screeno.conf"
+  local mod
+  touch "$SYS/etc/initramfs-tools/modules"
+  for mod in vc4 v3d; do
+    grep -qx "$mod" "$SYS/etc/initramfs-tools/modules" || printf '%s\n' "$mod" >> "$SYS/etc/initramfs-tools/modules"
+  done
+  chroot "$SYS" update-initramfs -u
+  local point next=() m
+  for point in "$SYS/dev/pts" "$SYS/dev" "$SYS/sys" "$SYS/proc" "$SYS/boot/firmware"; do
+    if findmnt -n "$point" >/dev/null 2>&1; then
+      umount "$point" || umount -l "$point" || true
+    fi
+  done
+  for m in "${mounts[@]+"${mounts[@]}"}"; do
+    case "$m" in
+      "$SYS/dev/pts"|"$SYS/dev"|"$SYS/sys"|"$SYS/proc"|"$SYS/boot/firmware") ;;
+      *) next+=("$m") ;;
+    esac
+  done
+  if [ "${#next[@]}" -eq 0 ]; then
+    mounts=()
+  else
+    mounts=("${next[@]}")
+  fi
+  local initramfs
+  initramfs=$(find "$BOOT" -maxdepth 1 -type f -name 'initramfs*' -size +1c -print -quit)
+  if [ -z "$initramfs" ]; then
+    echo "Initramfs für das Startlogo fehlt." >&2
+    exit 1
+  fi
+}
+
 rewrite_cmdline() {
   local file=$1 line
   line=$(tr -d '\n' < "$file")
@@ -268,7 +353,10 @@ rewrite_cmdline() {
   else
     line=${line//console=tty1/console=tty3}
   fi
-  line=$(printf '%s' "$line" | sed -E 's/init=[^ ]+//g; s/root=[^ ]+/root=PARTUUID='"$DISK_ID"'-02/')
+  # resize gehört zum ersten Start von Raspberry Pi OS. Das Skript setzt eine
+  # neue Laufwerkskennung, schreibt cmdline.txt um und zieht Partition 2 bis
+  # zum Kartenende. Screeno braucht die feste Kennung und die zweite Systempartition.
+  line=$(printf '%s' "$line" | sed -E 's/init=[^ ]+//g; s/(^| )resize( |$)/ /g; s/root=[^ ]+/root=PARTUUID='"$DISK_ID"'-02/')
   local tok
   # cfg80211 sitzt fest im Kernel. Ohne Land bleibt das Funkmodul in der
   # Welt-Regulierung und darf keinen Zugangspunkt öffnen.
@@ -276,7 +364,7 @@ rewrite_cmdline() {
   if debug_on; then
     toks+=(console=tty1)
   else
-    toks+=(quiet console=tty3)
+    toks+=(quiet splash console=tty3 plymouth.ignore-serial-consoles systemd.show_status=false)
   fi
   for tok in "${toks[@]}"; do
     case " $line " in
@@ -398,9 +486,18 @@ tmpfs /var/tmp tmpfs defaults,nosuid,nodev,mode=1777 0 0
 tmpfs /var/log tmpfs defaults,nosuid,nodev,noatime,mode=0755,size=32m 0 0
 tmpfs /var/lib/NetworkManager tmpfs defaults,nosuid,nodev,noatime,mode=0755,size=16m 0 0
 tmpfs /var/lib/systemd/timesync tmpfs defaults,nosuid,nodev,noatime,mode=0755,size=1m 0 0
+tmpfs /var/lib/systemd/linger tmpfs defaults,nosuid,nodev,noatime,mode=0755,size=1m 0 0
 EOF
 
-  mkdir -p "$SYS/var/lib/systemd/timesync"
+  mkdir -p "$SYS/var/lib/systemd/timesync" "$SYS/var/lib/systemd/linger"
+  # Die Wurzel ist nur lesbar. Swap, cloud-init und die Paketsicherung
+  # scheitern dort und füllen sonst den Start mit Fehlern.
+  install -d -m 0755 "$SYS/etc/rpi/swap.conf.d" "$SYS/etc/cloud"
+  printf '%s\n' '[Main]' 'Mechanism=none' > "$SYS/etc/rpi/swap.conf.d/screeno.conf"
+  chmod 644 "$SYS/etc/rpi/swap.conf.d/screeno.conf"
+  rm -f "$SYS/var/swap"
+  : > "$SYS/etc/cloud/cloud-init.disabled"
+  chmod 644 "$SYS/etc/cloud/cloud-init.disabled"
   ln -sfn /usr/share/zoneinfo/Europe/Berlin "$SYS/etc/localtime"
   printf '%s\n' Europe/Berlin > "$SYS/etc/timezone"
   printf '%s\n' screeno > "$SYS/etc/hostname"
@@ -423,7 +520,10 @@ EOF
     serial-getty@ttyAMA0.service serial-getty@ttyS0.service \
     userconfig.service regenerate_ssh_host_keys.service sshswitch.service \
     apt-daily.service apt-daily-upgrade.service apt-daily.timer apt-daily-upgrade.timer \
-    man-db.timer logrotate.timer e2scrub_all.timer; do
+    man-db.timer logrotate.timer e2scrub_all.timer rpi-resize.service \
+    dpkg-db-backup.timer dpkg-db-backup.service \
+    cloud-init-main.service cloud-init-local.service cloud-init-network.service \
+    cloud-config.service cloud-final.service cloud-init.target; do
     mask_unit "$name"
   done
   enable_unit screeno-agent.service
@@ -459,16 +559,24 @@ EOF
   chroot "$SYS" sh -c 'command -v iw >/dev/null' || pkgs+=(iw)
   chroot "$SYS" sh -c 'command -v wpa_supplicant >/dev/null' || pkgs+=(wpasupplicant)
   chroot "$SYS" sh -c 'command -v nmcli >/dev/null' || pkgs+=(network-manager)
+  chroot "$SYS" sh -c 'command -v ffmpeg >/dev/null' || pkgs+=(ffmpeg)
   if [ "${#pkgs[@]}" -gt 0 ]; then
-    cp /etc/resolv.conf "$SYS/etc/resolv.conf.host"
+    # Der Symlink zeigt auf /run/NetworkManager, das es beim Bauen noch nicht gibt.
+    rm -f "$SYS/etc/resolv.conf"
+    cp /etc/resolv.conf "$SYS/etc/resolv.conf"
     mount --bind /etc/resolv.conf "$SYS/etc/resolv.conf"
-    chroot "$SYS" apt-get update
-    chroot "$SYS" apt-get install -y --no-install-recommends "${pkgs[@]}"
+    apt_status=0
+    chroot "$SYS" apt-get update || apt_status=$?
+    if [ "$apt_status" -eq 0 ]; then
+      chroot "$SYS" apt-get install -y --no-install-recommends "${pkgs[@]}" || apt_status=$?
+    fi
     umount "$SYS/etc/resolv.conf"
-    rm -f "$SYS/etc/resolv.conf.host"
+    rm -f "$SYS/etc/resolv.conf"
     ln -sfn /run/NetworkManager/resolv.conf "$SYS/etc/resolv.conf"
     rm -rf "$SYS/var/lib/apt/lists"/*
+    [ "$apt_status" -eq 0 ]
   fi
+  install_boot_logo
   chroot "$SYS" passwd -l root
   awk -F: '$3 >= 1000 && $3 < 65534 {print $1}' "$SYS/etc/passwd" | while read -r user; do
     [ -n "$user" ] || continue
@@ -480,11 +588,36 @@ EOF
   fi
 }
 
+# Das Update schreibt nur die Systempartition. Kernel, Initramfs und Kernelzeile
+# liegen auf Boot und müssen deshalb im Systemstand mitkommen.
+install_boot_payload() {
+  local dest=$SYS/usr/lib/screeno/bootfs
+  local name
+  install -d -m 0755 "$dest"
+  for name in cmdline.txt initramfs8 initramfs_2712 kernel8.img kernel_2712.img; do
+    if [ -f "$BOOT/$name" ]; then
+      install -m 0644 "$BOOT/$name" "$dest/$name"
+    fi
+  done
+  [ -s "$dest/cmdline.txt" ] || {
+    echo "Kernelzeile für das Update fehlt." >&2
+    exit 1
+  }
+  [ -s "$dest/initramfs8" ] || [ -s "$dest/initramfs_2712" ] || {
+    echo "Initramfs für das Update fehlt." >&2
+    exit 1
+  }
+}
+
 prepare_boot() {
   echo "Schreibe die Bootpartition"
   rewrite_cmdline "$BOOT/cmdline.txt"
   if ! grep -q '^disable_splash=1$' "$BOOT/config.txt"; then
     printf '\ndisable_splash=1\n' >> "$BOOT/config.txt"
+  fi
+  # Der Regenbogen der Firmware bleibt aus. auto_initramfs lädt das Startlogo.
+  if ! grep -Eq '^(auto_initramfs=1|initramfs )' "$BOOT/config.txt"; then
+    printf '\nauto_initramfs=1\n' >> "$BOOT/config.txt"
   fi
   cp "$BOOT/config.txt" "$BOOT/tryboot.txt"
   printf 'A\n' > "$BOOT/screeno.slot"
@@ -673,6 +806,7 @@ built=$(read_built)
 printf '%s\n%s\n' "$release" "$built" > "$OUT/screeno-$sha.stand"
 customize "$sha"
 prepare_boot
+install_boot_payload
 stash_dtbs
 
 sync

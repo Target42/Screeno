@@ -1,11 +1,13 @@
 // Package display nennt Ausrichtung, Drehung und die Fassung, die der Pi lädt.
 //
-// Quer ist der Normalfall, Drehung 0. Bei Hochkant nennt der Kunde, welche
-// Kante des Panels unten liegt. Gedreht wird das Bild, nicht das Panel-Menü.
+// Quer ist der Normalfall, Drehung 0. Quer überkopf dreht 180°. Bei Hochkant
+// nennt der Kunde, welche Kante des Panels unten liegt. Gedreht wird das Bild,
+// nicht das Panel-Menü.
 //
 // Linke Kante unten: das Panel wurde 90° gegen den Uhrzeigersinn aus der
 // Querlage gedreht. Der Player dreht das Bild 90° im Uhrzeigersinn.
 // Rechte Kante unten: der Player dreht 270°.
+// Obere Kante unten: das Panel steht quer und überkopf, der Player dreht 180°.
 package display
 
 import (
@@ -24,6 +26,8 @@ const (
 	EdgeLeft = "left"
 	// EdgeRight ist die rechte Kante der Querlage, wenn sie unten liegt.
 	EdgeRight = "right"
+	// EdgeTop ist die obere Kante der Querlage, wenn sie unten liegt.
+	EdgeTop = "top"
 	// FitExact ist die Fassung in der Ausrichtung des Geräts.
 	FitExact = "exact"
 	// FitContain zeigt die andere Fassung vollständig und zentriert, der Rest bleibt schwarz.
@@ -59,10 +63,7 @@ func Frames(panels []Panel) (landW, landH, portW, portH int) {
 		if err != nil {
 			continue
 		}
-		vw, vh := w, h
-		if rot != 0 {
-			vw, vh = h, w
-		}
+		vw, vh := ViewerSize(w, h, rot)
 		pixels := vw * vh
 		if orient == Portrait {
 			if !havePort || pixels > bestPort {
@@ -131,10 +132,14 @@ var (
 func Normalize(orientation, bottomEdge string) (string, string, int, error) {
 	switch orientation {
 	case Landscape:
-		if bottomEdge != "" {
+		switch bottomEdge {
+		case "":
+			return Landscape, "", 0, nil
+		case EdgeTop:
+			return Landscape, EdgeTop, 180, nil
+		default:
 			return "", "", 0, ErrEdge
 		}
-		return Landscape, "", 0, nil
 	case Portrait:
 		switch bottomEdge {
 		case EdgeLeft:

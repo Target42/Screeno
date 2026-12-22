@@ -23,11 +23,11 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const deviceCols = `id, secret, account_id, group_id, last_seen_at, paired_at, created_at, orientation, bottom_edge, address, latitude, longitude, timezone, screen_width, screen_height, software_version, board, software_built, name`
+const deviceCols = `id, secret, account_id, group_id, last_seen_at, paired_at, created_at, orientation, bottom_edge, address, latitude, longitude, timezone, screen_width, screen_height, software_version, board, software_built, name, disk_free_bytes, disk_total_bytes, image_count, video_count, margin_mode, margin_text, margin_url, margin_color, log_upload`
 
-const accountCols = `id, email, name, role, created_at, address, latitude, longitude, timezone`
+const accountCols = `id, email, name, title, role, created_at, address, latitude, longitude, timezone, email_confirmed`
 
-const accountColsA = `a.id, a.email, a.name, a.role, a.created_at, a.address, a.latitude, a.longitude, a.timezone`
+const accountColsA = `a.id, a.email, a.name, a.title, a.role, a.created_at, a.address, a.latitude, a.longitude, a.timezone, a.email_confirmed`
 
 var (
 	// ErrNotFound heißt, der Datensatz fehlt oder gehört jemand anderem.
@@ -74,12 +74,14 @@ const (
 // Account ist ein Konto ohne Passwort.
 // Role ist RoleAdmin für die Plattform oder RoleCustomer für einen Betrieb.
 type Account struct {
-	ID        string
-	Email     string
-	Name      string
-	Role      string
-	CreatedAt time.Time
-	Place     place.Place
+	ID             string
+	Email          string
+	Name           string
+	Title          string
+	Role           string
+	CreatedAt      time.Time
+	Place          place.Place
+	EmailConfirmed bool
 }
 
 // Group ist eine Gerätegruppe eines Kunden. Place ist der Standortvorschlag der Gruppe.
@@ -112,9 +114,30 @@ type Device struct {
 	SoftwareVersion string
 	Board           string
 	SoftwareBuilt   string
+	// DiskFree ist der freie Platz der Datenpartition in Byte. Nil, solange das Gerät ihn nicht gemeldet hat.
+	DiskFree   *int64
+	DiskTotal  *int64
+	ImageCount *int64
+	VideoCount *int64
+	// MarginMode ist off, text oder qr. Der Player setzt Text und QR in die freien Balken.
+	MarginMode  string
+	MarginText  string
+	MarginURL   string
+	MarginColor string
+	// LogUpload heißt, das Gerät schickt bei Fehlern einen Ausschnitt seines Logs.
+	LogUpload bool
 }
 
-// Media ist ein gespeichertes Bild. PortraitPath ist leer, wenn es keine Hochkantfassung gibt.
+// DeviceLog ist ein vom Gerät geschickter Log-Ausschnitt.
+type DeviceLog struct {
+	ID        string
+	DeviceID  string
+	CreatedAt time.Time
+	Reason    string
+	Body      string
+}
+
+// Media ist ein gespeichertes Bild oder Video. PortraitPath ist leer, wenn es keine Hochkantfassung gibt.
 type Media struct {
 	ID            string
 	AccountID     string
@@ -124,6 +147,7 @@ type Media struct {
 	PortraitPath  string
 	SourceWidth   int
 	SourceHeight  int
+	DurationMs    int
 	CreatedAt     time.Time
 }
 
@@ -139,6 +163,9 @@ type LoopRow struct {
 	MediaID         string
 	DurationSeconds int
 	HasPortrait     bool
+	DurationMs      int
+	SourceWidth     int
+	SourceHeight    int
 }
 
 // Store ist die geöffnete Datenbank. Eine Verbindung, damit SQLite sich nicht selbst blockiert.
@@ -248,7 +275,194 @@ func migrate(db *sql.DB) error {
 			return err
 		}
 	}
+	if version < 12 {
+		if err := migrateV12(db); err != nil {
+			return err
+		}
+	}
+	if version < 13 {
+		if err := migrateV13(db); err != nil {
+			return err
+		}
+	}
+	if version < 14 {
+		if err := migrateV14(db); err != nil {
+			return err
+		}
+	}
+	if version < 15 {
+		if err := migrateV15(db); err != nil {
+			return err
+		}
+	}
+	if version < 16 {
+		if err := migrateV16(db); err != nil {
+			return err
+		}
+	}
+	if version < 17 {
+		if err := migrateV17(db); err != nil {
+			return err
+		}
+	}
+	if version < 18 {
+		if err := migrateV18(db); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func migrateV18(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmts := []string{
+		`ALTER TABLE devices ADD COLUMN margin_color TEXT NOT NULL DEFAULT '#000000'`,
+		`INSERT INTO schema_migrations (version) VALUES (18)`,
+	}
+	for _, stmt := range stmts {
+		if _, err := tx.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate v18: %w", err)
+		}
+	}
+	return tx.Commit()
+}
+
+func migrateV17(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmts := []string{
+		`ALTER TABLE accounts ADD COLUMN email_confirmed INTEGER NOT NULL DEFAULT 1`,
+		`CREATE TABLE mail_settings (
+		  id INTEGER PRIMARY KEY CHECK (id = 1),
+		  host TEXT NOT NULL DEFAULT '',
+		  port INTEGER NOT NULL DEFAULT 587,
+		  username TEXT NOT NULL DEFAULT '',
+		  password TEXT NOT NULL DEFAULT '',
+		  sender TEXT NOT NULL DEFAULT '',
+		  tls_mode TEXT NOT NULL DEFAULT 'starttls'
+		)`,
+		`INSERT INTO mail_settings (id) VALUES (1)`,
+		`CREATE TABLE email_confirmations (
+		  token_hash TEXT PRIMARY KEY,
+		  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+		  expires_at INTEGER NOT NULL
+		)`,
+		`INSERT INTO schema_migrations (version) VALUES (17)`,
+	}
+	for _, stmt := range stmts {
+		if _, err := tx.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate v17: %w", err)
+		}
+	}
+	return tx.Commit()
+}
+
+func migrateV16(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmts := []string{
+		`ALTER TABLE devices ADD COLUMN log_upload INTEGER NOT NULL DEFAULT 0`,
+		`CREATE TABLE device_logs (
+		  id TEXT PRIMARY KEY,
+		  device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+		  created_at INTEGER NOT NULL,
+		  reason TEXT NOT NULL DEFAULT '',
+		  body TEXT NOT NULL
+		)`,
+		`CREATE INDEX idx_device_logs_device ON device_logs (device_id, created_at)`,
+		`INSERT INTO schema_migrations (version) VALUES (16)`,
+	}
+	for _, stmt := range stmts {
+		if _, err := tx.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate v16: %w", err)
+		}
+	}
+	return tx.Commit()
+}
+
+func migrateV15(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmts := []string{
+		`ALTER TABLE accounts ADD COLUMN title TEXT NOT NULL DEFAULT ''`,
+		`UPDATE accounts SET title = name WHERE title = ''`,
+		`INSERT INTO schema_migrations (version) VALUES (15)`,
+	}
+	for _, stmt := range stmts {
+		if _, err := tx.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate v15: %w", err)
+		}
+	}
+	return tx.Commit()
+}
+
+func migrateV14(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmts := []string{
+		`ALTER TABLE devices ADD COLUMN margin_mode TEXT NOT NULL DEFAULT 'off'`,
+		`ALTER TABLE devices ADD COLUMN margin_text TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE devices ADD COLUMN margin_url TEXT NOT NULL DEFAULT ''`,
+		`INSERT INTO schema_migrations (version) VALUES (14)`,
+	}
+	for _, stmt := range stmts {
+		if _, err := tx.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate v14: %w", err)
+		}
+	}
+	return tx.Commit()
+}
+
+func migrateV13(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmts := []string{
+		`ALTER TABLE devices ADD COLUMN disk_free_bytes INTEGER`,
+		`ALTER TABLE devices ADD COLUMN disk_total_bytes INTEGER`,
+		`ALTER TABLE devices ADD COLUMN image_count INTEGER`,
+		`ALTER TABLE devices ADD COLUMN video_count INTEGER`,
+		`INSERT INTO schema_migrations (version) VALUES (13)`,
+	}
+	for _, stmt := range stmts {
+		if _, err := tx.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate v13: %w", err)
+		}
+	}
+	return tx.Commit()
+}
+
+func migrateV12(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`ALTER TABLE media ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return fmt.Errorf("migrate v12: %w", err)
+	}
+	if _, err := tx.Exec(`INSERT INTO schema_migrations (version) VALUES (12)`); err != nil {
+		return fmt.Errorf("migrate v12: %w", err)
+	}
+	return tx.Commit()
 }
 
 func schemaVersion(db *sql.DB) (int, error) {
@@ -1085,10 +1299,10 @@ func (s *Store) CreateAccount(ctx context.Context, email, passwordHash, name str
 	}
 	defer tx.Rollback()
 
-	acc := Account{ID: newID(), Email: email, Name: name, Role: RoleCustomer, CreatedAt: now.UTC()}
+	acc := Account{ID: newID(), Email: email, Name: name, Title: name, Role: RoleCustomer, CreatedAt: now.UTC()}
 	_, err = tx.ExecContext(ctx,
-		`INSERT INTO accounts (id, email, password_hash, name, role, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		acc.ID, acc.Email, passwordHash, acc.Name, acc.Role, millis(acc.CreatedAt))
+		`INSERT INTO accounts (id, email, password_hash, name, title, role, created_at, email_confirmed) VALUES (?, ?, ?, ?, ?, ?, ?, 0)`,
+		acc.ID, acc.Email, passwordHash, acc.Name, acc.Title, acc.Role, millis(acc.CreatedAt))
 	if isUnique(err) {
 		return Account{}, ErrEmailTaken
 	}
@@ -1127,10 +1341,10 @@ func (s *Store) CreateAdmin(ctx context.Context, email, passwordHash, name strin
 	if n > 0 {
 		return Account{}, ErrAdminExists
 	}
-	acc := Account{ID: newID(), Email: email, Name: name, Role: RoleAdmin, CreatedAt: now.UTC()}
+	acc := Account{ID: newID(), Email: email, Name: name, Title: name, Role: RoleAdmin, CreatedAt: now.UTC(), EmailConfirmed: true}
 	_, err = tx.ExecContext(ctx,
-		`INSERT INTO accounts (id, email, password_hash, name, role, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		acc.ID, acc.Email, passwordHash, acc.Name, acc.Role, millis(acc.CreatedAt))
+		`INSERT INTO accounts (id, email, password_hash, name, title, role, created_at, email_confirmed) VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
+		acc.ID, acc.Email, passwordHash, acc.Name, acc.Title, acc.Role, millis(acc.CreatedAt))
 	if isUnique(err) {
 		return Account{}, ErrEmailTaken
 	}
@@ -1148,23 +1362,61 @@ func (s *Store) Account(ctx context.Context, id string) (Account, error) {
 	return s.accountWhere(ctx, `id = ?`, id)
 }
 
+// SetAccountTitle speichert den öffentlichen Titel des Kunden, etwa den Firmennamen.
+func (s *Store) SetAccountTitle(ctx context.Context, accountID, title string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE accounts SET title = ? WHERE id = ?`, title, accountID)
+	if err != nil {
+		return err
+	}
+	return oneRow(res)
+}
+
 // Customers listet die Kundenkonten, dem Namen nach.
 func (s *Store) Customers(ctx context.Context) ([]Account, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT `+accountCols+` FROM accounts WHERE role = ? ORDER BY name, email`, RoleCustomer)
+	list, _, err := s.SearchCustomers(ctx, "", 0, 0)
+	return list, err
+}
+
+// SearchCustomers sucht Kunden nach Name, Titel oder E-Mail.
+// limit 0 liefert alle Treffer. total ist die Trefferzahl vor Offset und Limit.
+func (s *Store) SearchCustomers(ctx context.Context, query string, offset, limit int) ([]Account, int, error) {
+	where := `role = ?`
+	args := []any{RoleCustomer}
+	if q := strings.TrimSpace(query); q != "" {
+		like := "%" + likeEscape(q) + "%"
+		where += ` AND (name LIKE ? ESCAPE '\' OR title LIKE ? ESCAPE '\' OR email LIKE ? ESCAPE '\')`
+		args = append(args, like, like, like)
+	}
+	var total int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM accounts WHERE `+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	sqlText := `SELECT ` + accountCols + ` FROM accounts WHERE ` + where + ` ORDER BY name, email`
+	if limit > 0 {
+		sqlText += ` LIMIT ? OFFSET ?`
+		args = append(args, limit, offset)
+	}
+	rows, err := s.db.QueryContext(ctx, sqlText, args...)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 	var out []Account
 	for rows.Next() {
 		acc, err := scanAccount(rows)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		out = append(out, acc)
 	}
-	return out, rows.Err()
+	return out, total, rows.Err()
+}
+
+func likeEscape(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, `%`, `\%`)
+	s = strings.ReplaceAll(s, `_`, `\_`)
+	return s
 }
 
 // AdminCount zählt die Administratorkonten.
@@ -1281,6 +1533,30 @@ func (s *Store) SetSoftware(ctx context.Context, id, version, board, built strin
 		sets = append(sets, "software_built = ?")
 		args = append(args, built)
 	}
+	if len(sets) == 0 {
+		return nil
+	}
+	args = append(args, id)
+	_, err := s.db.ExecContext(ctx, `UPDATE devices SET `+strings.Join(sets, ", ")+` WHERE id = ?`, args...)
+	return err
+}
+
+// SetCard merkt freien und gesamten Platz der Datenpartition und die Zahl der
+// Bilder und Videos. Ein nil-Feld bleibt unverändert. Null ist eine gültige Meldung.
+func (s *Store) SetCard(ctx context.Context, id string, free, total, images, videos *int64) error {
+	sets := make([]string, 0, 4)
+	args := make([]any, 0, 5)
+	add := func(column string, value *int64) {
+		if value == nil {
+			return
+		}
+		sets = append(sets, column+" = ?")
+		args = append(args, *value)
+	}
+	add("disk_free_bytes", free)
+	add("disk_total_bytes", total)
+	add("image_count", images)
+	add("video_count", videos)
 	if len(sets) == 0 {
 		return nil
 	}
@@ -1480,6 +1756,75 @@ func (s *Store) SetDeviceName(ctx context.Context, accountID, deviceID, name str
 	return tx.Commit()
 }
 
+// SetDeviceMargin setzt Hintergrund, Text und QR eines Displays.
+func (s *Store) SetDeviceMargin(ctx context.Context, accountID, deviceID, mode, text, rawURL, color string) error {
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE devices SET margin_mode = ?, margin_text = ?, margin_url = ?, margin_color = ?
+		WHERE id = ? AND account_id = ?`, mode, text, rawURL, color, deviceID, accountID)
+	if err != nil {
+		return err
+	}
+	return oneRow(res)
+}
+
+// SetDeviceLogUpload schaltet den automatischen Log-Upload eines Geräts.
+func (s *Store) SetDeviceLogUpload(ctx context.Context, accountID, deviceID string, on bool) error {
+	flag := 0
+	if on {
+		flag = 1
+	}
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE devices SET log_upload = ? WHERE id = ? AND account_id = ?`, flag, deviceID, accountID)
+	if err != nil {
+		return err
+	}
+	return oneRow(res)
+}
+
+// SaveDeviceLog legt einen Log-Ausschnitt ab und behält nur die jüngsten Einträge.
+func (s *Store) SaveDeviceLog(ctx context.Context, deviceID, reason, body string, now time.Time) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO device_logs (id, device_id, created_at, reason, body) VALUES (?, ?, ?, ?, ?)`,
+		newID(), deviceID, millis(now), reason, body); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM device_logs
+		WHERE device_id = ? AND id NOT IN (
+			SELECT id FROM (
+				SELECT id FROM device_logs WHERE device_id = ? ORDER BY created_at DESC, id DESC LIMIT ?
+			)
+		)`, deviceID, deviceID, domain.KeepDeviceLogs); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// LatestDeviceLog ist der jüngste Log-Ausschnitt des Geräts.
+func (s *Store) LatestDeviceLog(ctx context.Context, deviceID string) (DeviceLog, error) {
+	var log DeviceLog
+	var created int64
+	err := s.db.QueryRowContext(ctx, `
+		SELECT id, device_id, created_at, reason, body
+		FROM device_logs
+		WHERE device_id = ?
+		ORDER BY created_at DESC, id DESC
+		LIMIT 1`, deviceID).Scan(&log.ID, &log.DeviceID, &created, &log.Reason, &log.Body)
+	if errors.Is(err, sql.ErrNoRows) {
+		return DeviceLog{}, ErrNotFound
+	}
+	if err != nil {
+		return DeviceLog{}, err
+	}
+	log.CreatedAt = fromMillis(created)
+	return log, nil
+}
+
 // DeleteCustomer entfernt ein Kundenkonto mit Geräten, Bildern, Schleifen und Sitzungen.
 // Ein Administratorkonto bleibt. Die Bilddateien löscht der Aufrufer danach aus dem Kundenordner.
 func (s *Store) DeleteCustomer(ctx context.Context, accountID string) error {
@@ -1509,6 +1854,7 @@ func (s *Store) DeleteCustomer(ctx context.Context, accountID string) error {
 		{`DELETE FROM media WHERE account_id = ?`, []any{accountID}},
 		{`DELETE FROM device_groups WHERE account_id = ?`, []any{accountID}},
 		{`DELETE FROM sessions WHERE account_id = ?`, []any{accountID}},
+		{`DELETE FROM email_confirmations WHERE account_id = ?`, []any{accountID}},
 	}
 	for _, step := range steps {
 		if _, err := tx.ExecContext(ctx, step.query, step.args...); err != nil {
@@ -1534,7 +1880,7 @@ func (s *Store) DeleteDevice(ctx context.Context, accountID, deviceID string) er
 	return oneRow(res)
 }
 
-// AdoptDevice gibt dem Gerät Namen, Gruppe, Standort und Ausrichtung eines anderen Geräts desselben Kontos.
+// AdoptDevice gibt dem Gerät Namen, Gruppe, Standort, Ausrichtung und Randwahl eines anderen Geräts desselben Kontos.
 // Der bisherige Pi wird entfernt. Kennung, Geheimnis und Bildschirm des neuen Pis bleiben.
 func (s *Store) AdoptDevice(ctx context.Context, accountID, deviceID, fromID string) (Device, error) {
 	if deviceID == fromID {
@@ -1575,10 +1921,12 @@ func (s *Store) AdoptDevice(ctx context.Context, accountID, deviceID, fromID str
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE devices
 		SET name = ?, group_id = ?, orientation = ?, bottom_edge = ?,
-		    address = ?, latitude = ?, longitude = ?, timezone = ?
+		    address = ?, latitude = ?, longitude = ?, timezone = ?,
+		    margin_mode = ?, margin_text = ?, margin_url = ?, margin_color = ?, log_upload = ?
 		WHERE id = ? AND account_id = ?`,
 		source.Name, groupID, source.Orientation, edge,
-		address, latitude, longitude, timezone, deviceID, accountID); err != nil {
+		address, latitude, longitude, timezone,
+		source.MarginMode, source.MarginText, source.MarginURL, source.MarginColor, boolInt(source.LogUpload), deviceID, accountID); err != nil {
 		return Device{}, err
 	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM devices WHERE id = ? AND account_id = ?`, fromID, accountID)
@@ -1645,10 +1993,10 @@ func (s *Store) InsertMedia(ctx context.Context, m Media) error {
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO media (
 			id, account_id, original_name, format, landscape_path, portrait_path,
-			source_width, source_height, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			source_width, source_height, duration_ms, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.ID, m.AccountID, m.OriginalName, m.Format, m.LandscapePath, portrait,
-		m.SourceWidth, m.SourceHeight, millis(m.CreatedAt))
+		m.SourceWidth, m.SourceHeight, m.DurationMs, millis(m.CreatedAt))
 	return err
 }
 
@@ -1656,7 +2004,7 @@ func (s *Store) InsertMedia(ctx context.Context, m Media) error {
 func (s *Store) Media(ctx context.Context, id string) (Media, error) {
 	row := s.db.QueryRowContext(ctx, `
 		SELECT id, account_id, original_name, format, landscape_path, portrait_path,
-		       source_width, source_height, created_at
+		       source_width, source_height, duration_ms, created_at
 		FROM media WHERE id = ?`, id)
 	return scanMedia(row)
 }
@@ -1665,7 +2013,7 @@ func (s *Store) Media(ctx context.Context, id string) (Media, error) {
 func (s *Store) MediaByAccount(ctx context.Context, accountID string) ([]Media, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, account_id, original_name, format, landscape_path, portrait_path,
-		       source_width, source_height, created_at
+		       source_width, source_height, duration_ms, created_at
 		FROM media
 		WHERE account_id = ?
 		ORDER BY created_at DESC, id`, accountID)
@@ -1715,7 +2063,7 @@ func (s *Store) Loop(ctx context.Context, groupID string) ([]LoopRow, error) {
 		return loadPlaylist(ctx, s.db, playlistID.String)
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT li.position, li.media_id, li.duration_seconds, m.portrait_path
+		SELECT li.position, li.media_id, li.duration_seconds, m.portrait_path, m.duration_ms, m.source_width, m.source_height
 		FROM loop_items li
 		JOIN media m ON m.id = li.media_id
 		WHERE li.group_id = ? AND li.plan_id IS NULL AND li.weekday IS NULL AND li.window_id IS NULL AND li.playlist_id IS NULL
@@ -1732,7 +2080,7 @@ func scanLoopRows(rows *sql.Rows) ([]LoopRow, error) {
 	for rows.Next() {
 		var row LoopRow
 		var portrait sql.NullString
-		if err := rows.Scan(&row.Position, &row.MediaID, &row.DurationSeconds, &portrait); err != nil {
+		if err := rows.Scan(&row.Position, &row.MediaID, &row.DurationSeconds, &portrait, &row.DurationMs, &row.SourceWidth, &row.SourceHeight); err != nil {
 			return nil, err
 		}
 		row.HasPortrait = portrait.Valid && portrait.String != ""
@@ -1759,12 +2107,14 @@ func scanAccount(sc scanner) (Account, error) {
 	var created int64
 	var address, timezone sql.NullString
 	var latitude, longitude sql.NullFloat64
-	err := sc.Scan(&acc.ID, &acc.Email, &acc.Name, &acc.Role, &created, &address, &latitude, &longitude, &timezone)
+	var confirmed int
+	err := sc.Scan(&acc.ID, &acc.Email, &acc.Name, &acc.Title, &acc.Role, &created, &address, &latitude, &longitude, &timezone, &confirmed)
 	if err != nil {
 		return Account{}, err
 	}
 	acc.CreatedAt = fromMillis(created)
 	acc.Place = readPlace(address, latitude, longitude, timezone)
+	acc.EmailConfirmed = confirmed == 1
 	if acc.Role == "" {
 		acc.Role = RoleCustomer
 	}
@@ -1778,9 +2128,13 @@ func scanDevice(sc scanner) (Device, error) {
 	var last, created int64
 	var paired sql.NullInt64
 	var screenWidth, screenHeight sql.NullInt64
+	var diskFree, diskTotal, imageCount, videoCount sql.NullInt64
+	var logUpload int
 	err := sc.Scan(&d.ID, &d.Secret, &account, &group, &last, &paired, &created,
 		&d.Orientation, &bottom, &address, &latitude, &longitude, &timezone,
-		&screenWidth, &screenHeight, &d.SoftwareVersion, &d.Board, &d.SoftwareBuilt, &d.Name)
+		&screenWidth, &screenHeight, &d.SoftwareVersion, &d.Board, &d.SoftwareBuilt, &d.Name,
+		&diskFree, &diskTotal, &imageCount, &videoCount, &d.MarginMode, &d.MarginText, &d.MarginURL, &d.MarginColor,
+		&logUpload)
 	if err != nil {
 		return Device{}, err
 	}
@@ -1797,13 +2151,32 @@ func scanDevice(sc scanner) (Device, error) {
 	if d.Orientation == "" {
 		d.Orientation = "landscape"
 	}
+	if d.MarginMode == "" {
+		d.MarginMode = "off"
+	}
+	if d.MarginColor == "" {
+		d.MarginColor = "#000000"
+	}
 	if screenWidth.Valid {
 		d.ScreenWidth = int(screenWidth.Int64)
 	}
 	if screenHeight.Valid {
 		d.ScreenHeight = int(screenHeight.Int64)
 	}
+	d.DiskFree = int64Ptr(diskFree)
+	d.DiskTotal = int64Ptr(diskTotal)
+	d.ImageCount = int64Ptr(imageCount)
+	d.VideoCount = int64Ptr(videoCount)
+	d.LogUpload = logUpload != 0
 	return d, nil
+}
+
+func int64Ptr(v sql.NullInt64) *int64 {
+	if !v.Valid {
+		return nil
+	}
+	n := v.Int64
+	return &n
 }
 
 func scanGroup(sc scanner) (Group, error) {
@@ -1841,7 +2214,7 @@ func scanMedia(sc scanner) (Media, error) {
 	var portrait sql.NullString
 	var created int64
 	err := sc.Scan(&m.ID, &m.AccountID, &m.OriginalName, &m.Format, &m.LandscapePath, &portrait,
-		&m.SourceWidth, &m.SourceHeight, &created)
+		&m.SourceWidth, &m.SourceHeight, &m.DurationMs, &created)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Media{}, ErrNotFound
 	}

@@ -1,11 +1,14 @@
 //! Player auf dem Gerät.
 //!
-//! Er liest `playback.json` und zeigt die Bilder stumm. Auf dem Pi schreibt er
+//! Er liest `playback.json` und zeigt Bilder und stumme Videos. Auf dem Pi schreibt er
 //! in den Framebuffer, in der Größe, die der Bildschirm anbietet. Auf einem
 //! Entwicklungsrechner öffnet er ein Fenster.
 
 mod alive;
 mod fb;
+mod film;
+#[cfg(target_os = "linux")]
+mod plane;
 mod show;
 #[cfg(feature = "window")]
 mod window;

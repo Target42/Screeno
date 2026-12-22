@@ -147,6 +147,88 @@ func (r release) immediate(deviceID string) bool {
 	return ok
 }
 
+// MarkImmediate merkt ein Gerät für den Neustart ohne das nächtliche Fenster vor.
+// Das Angebot und die übrigen Zeilen bleiben. Fehlt die Datei oder ist das Gerät
+// nicht darin, kommt ein Fehler. Steht der Neustart schon auf sofort, bleibt die
+// Datei unverändert.
+func MarkImmediate(dataDir, board, deviceID string) error {
+	board, bok := CanonicalBoard(board)
+	deviceID, idok := canonicalUUID(deviceID)
+	if !bok || !idok {
+		return fmt.Errorf("angebot: eingabe")
+	}
+	rel, found, err := readRelease(dataDir, board)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("angebot %s: datei fehlt", board)
+	}
+	if !rel.allows(deviceID) {
+		return fmt.Errorf("angebot %s: gerät ist nicht im stand", board)
+	}
+	if rel.immediate(deviceID) {
+		return nil
+	}
+	root, err := filepath.Abs(dataDir)
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(root, "updates", board+".angebot")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("angebot %s: %w", board, err)
+	}
+	line := "sofort " + deviceID + "\n"
+	if len(data)+len(line) > 64*1024 {
+		return fmt.Errorf("angebot %s: datei ist zu groß", board)
+	}
+	if len(data) > 0 && data[len(data)-1] != '\n' {
+		data = append(data, '\n')
+	}
+	data = append(data, line...)
+	if err := replaceFile(path, data); err != nil {
+		return fmt.Errorf("angebot %s: %w", board, err)
+	}
+	return nil
+}
+
+func replaceFile(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, ".angebot-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	ok := false
+	defer func() {
+		if !ok {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		if rm := os.Remove(path); rm != nil {
+			return err
+		}
+		if err := os.Rename(tmp, path); err != nil {
+			return err
+		}
+	}
+	ok = true
+	return nil
+}
+
 func readRelease(dataDir, board string) (release, bool, error) {
 	root, err := filepath.Abs(dataDir)
 	if err != nil {

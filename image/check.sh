@@ -86,6 +86,92 @@ fail() {
   exit 1
 }
 
+# Listet den Inhalt des Initramfs. lsinitramfs liegt auf dem Bau-Rechner oft nicht.
+initramfs_has() {
+  local img=$1 path=$2
+  if command -v lsinitramfs >/dev/null; then
+    lsinitramfs "$img" | grep -q "$path"
+    return
+  fi
+  python3 - "$img" "$path" <<'PY'
+import bz2, gzip, io, lzma, subprocess, sys
+
+img, needle = sys.argv[1], sys.argv[2].encode()
+data = open(img, "rb").read()
+magics = (
+    (b"\x1f\x8b", "gzip"),
+    (b"\xfd7zXZ\x00", "xz"),
+    (b"BZh", "bzip2"),
+    (b"\x28\xb5\x2f\xfd", "zstd"),
+    (b"\x04\x22\x4d\x18", "lz4"),
+)
+
+def align4(n):
+    return (n + 3) & ~3
+
+def kind_at(buf, pos):
+    for magic, kind in magics:
+        if buf.startswith(magic, pos):
+            return kind
+    return None
+
+def skip_cpio(buf, pos):
+    while True:
+        if pos + 110 > len(buf) or buf[pos:pos + 6] not in (b"070701", b"070702"):
+            raise SystemExit("Initramfs-Cpio ist ungültig")
+        filesize = int(buf[pos + 54:pos + 62], 16)
+        namesize = int(buf[pos + 94:pos + 102], 16)
+        pos += 110
+        name = buf[pos:pos + namesize]
+        pos = align4(pos + namesize)
+        pos = align4(pos + filesize)
+        if name.startswith(b"TRAILER!!!"):
+            return pos
+
+def read_one(kind, blob):
+    bio = io.BytesIO(blob)
+    if kind == "gzip":
+        with gzip.GzipFile(fileobj=bio) as src:
+            plain = src.read()
+        return plain, bio.tell()
+    if kind == "xz":
+        with lzma.LZMAFile(bio) as src:
+            plain = src.read()
+        return plain, bio.tell()
+    if kind == "bzip2":
+        with bz2.BZ2File(bio) as src:
+            plain = src.read()
+        return plain, bio.tell()
+    tool = ["zstd", "-d", "-c"] if kind == "zstd" else ["lz4", "-d", "-c"]
+    proc = subprocess.run(tool, input=blob, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if proc.returncode != 0:
+        raise SystemExit("Initramfs lässt sich nicht entpacken (" + kind + ")")
+    return proc.stdout, len(blob)
+
+plain = bytearray()
+pos = 0
+while pos < len(data):
+    while pos < len(data) and data[pos] == 0:
+        pos += 1
+    if pos >= len(data):
+        break
+    if data.startswith((b"070701", b"070702"), pos):
+        end = skip_cpio(data, pos)
+        plain += data[pos:end]
+        pos = end
+        continue
+    kind = kind_at(data, pos)
+    if kind is None:
+        raise SystemExit("Initramfs-Format unbekannt")
+    chunk, used = read_one(kind, data[pos:])
+    if used <= 0:
+        raise SystemExit("Initramfs lässt sich nicht entpacken")
+    plain += chunk
+    pos += used
+sys.exit(0 if needle in plain else 1)
+PY
+}
+
 A=$MNT/a
 cmdline=$(tr -d '\n' < "$MNT/boot/cmdline.txt")
 toks=(
@@ -98,7 +184,7 @@ toks=(
 if [ -f "$A/etc/screeno/debug" ]; then
   toks+=(console=tty1)
 else
-  toks+=(quiet console=tty3)
+  toks+=(quiet splash console=tty3 plymouth.ignore-serial-consoles systemd.show_status=false)
 fi
 for tok in "${toks[@]}"; do
   case " $cmdline " in
@@ -109,12 +195,16 @@ done
 if [ -f "$A/etc/screeno/debug" ]; then
   case " $cmdline " in
     *" quiet "*) fail "Debug-Image unterdrückt die Startmeldungen" ;;
+    *" splash "*) fail "Debug-Image zeigt das Startlogo" ;;
     *" console=tty3 "*) fail "Debug-Konsole liegt nicht auf HDMI" ;;
   esac
 fi
 case "$cmdline" in
   *init=*) fail "cmdline startet noch init_resize" ;;
   *video=HDMI-A-*) fail "cmdline erzwingt eine Auflösung" ;;
+esac
+case " $cmdline " in
+  *" resize "*) fail "cmdline startet noch die Partitionsvergrößerung" ;;
 esac
 [ "$(tr -d '[:space:]' < "$MNT/boot/screeno.slot")" = A ] || fail "Slot ist nicht A"
 [ -s "$MNT/boot/screeno.version" ] || fail "Version auf der Bootpartition fehlt"
@@ -127,6 +217,25 @@ gitver=$(awk -F= '$1=="GIT" { gsub(/[[:space:]]/, "", $2); print $2; exit }' \
 [ ! -e "$MNT/boot/ssh" ] || fail "SSH ist über die Bootpartition eingeschaltet"
 [ ! -e "$MNT/boot/userconf.txt" ] || fail "userconf liegt noch auf der Bootpartition"
 grep -q '^disable_splash=1$' "$MNT/boot/config.txt" || fail "disable_splash fehlt"
+grep -Eq '^(auto_initramfs=1|initramfs )' "$MNT/boot/config.txt" || fail "Initramfs wird nicht geladen"
+initramfs=$(find "$MNT/boot" -maxdepth 1 -type f -name 'initramfs*' -size +1c -print -quit)
+[ -n "$initramfs" ] || fail "Initramfs fehlt"
+[ -x "$A/usr/bin/plymouth" ] || fail "Plymouth fehlt"
+[ -f "$A/usr/share/plymouth/themes/screeno/screeno.script" ] || fail "Startlogo fehlt"
+[ -s "$A/usr/share/plymouth/themes/screeno/logo.png" ] || fail "Logobild fehlt"
+grep -q '^Theme=screeno$' "$A/etc/plymouth/plymouthd.conf" || fail "Plymouth-Thema fehlt"
+grep -q 'retain-splash' "$A/etc/systemd/system/plymouth-quit.service.d/screeno.conf" \
+  || fail "Plymouth gibt das Startlogo zu früh frei"
+initramfs_has "$initramfs" 'plymouth/themes/screeno/screeno.script' \
+  || fail "Startlogo fehlt im Initramfs"
+initramfs_has "$initramfs" 'plymouth/themes/screeno/logo.png' \
+  || fail "Logobild fehlt im Initramfs"
+[ -s "$A/usr/lib/screeno/bootfs/cmdline.txt" ] || fail "Kernelzeile für das Update fehlt"
+[ -s "$A/usr/lib/screeno/bootfs/initramfs8" ] || [ -s "$A/usr/lib/screeno/bootfs/initramfs_2712" ] \
+  || fail "Initramfs für das Update fehlt"
+grep -q 'splash' "$A/usr/lib/screeno/bootfs/cmdline.txt" \
+  || [ -f "$A/etc/screeno/debug" ] \
+  || fail "Update-Kernelzeile ohne splash"
 [ -s "$MNT/boot/screeno.board" ] || fail "Modell fehlt"
 board=$(tr -d '[:space:]' < "$MNT/boot/screeno.board")
 board_ok "$board" || fail "Modell $board"
@@ -154,7 +263,12 @@ echo "ok boot"
 file "$A/usr/bin/screeno-agent" | grep -q 'ARM aarch64' || fail "Agent ist nicht aarch64"
 file "$A/usr/bin/screeno-player" | grep -q 'ARM aarch64' || fail "Player ist nicht aarch64"
 [ -x "$A/usr/lib/screeno/data.sh" ] || fail "data.sh fehlt"
+grep -q 'Laufwerkskennung wiederhergestellt' "$A/usr/lib/screeno/data.sh" \
+  || fail "data.sh hält die Laufwerkskennung nicht fest"
 [ -x "$A/usr/sbin/parted" ] || fail "parted fehlt"
+if [ ! -x "$A/usr/bin/partx" ] && [ ! -x "$A/usr/sbin/partx" ] && [ ! -x "$A/sbin/partx" ]; then
+  fail "partx fehlt"
+fi
 [ "$(readlink "$A/etc/NetworkManager/system-connections")" = /var/lib/screeno/nm ] \
   || fail "WLAN-Verbindungen liegen nicht auf der Datenpartition"
 grep -q '^address=/#/10.42.0.1$' "$A/etc/NetworkManager/dnsmasq-shared.d/screeno.conf" \
@@ -177,6 +291,10 @@ grep -q '^/dev/root / ext4 defaults,ro' "$A/etc/fstab" || fail "Wurzel ist nicht
 grep -q "PARTUUID=${DISK_ID}-04 /var/lib/screeno" "$A/etc/fstab" || fail "Datenpartition fehlt in fstab"
 grep -q "PARTUUID=${DISK_ID}-01 /boot/firmware vfat defaults,ro" "$A/etc/fstab" || fail "Boot ist beschreibbar"
 grep -q '^tmpfs /var/lib/systemd/timesync tmpfs ' "$A/etc/fstab" || fail "Uhr kann ihren Stand nicht speichern"
+grep -q '^tmpfs /var/lib/systemd/linger tmpfs ' "$A/etc/fstab" || fail "logind kann seinen Stand nicht ablegen"
+[ -f "$A/etc/cloud/cloud-init.disabled" ] || fail "cloud-init ist nicht abgeschaltet"
+grep -q '^Mechanism=none$' "$A/etc/rpi/swap.conf.d/screeno.conf" || fail "Swap ist nicht abgeschaltet"
+[ ! -e "$A/var/swap" ] || fail "Swapdatei liegt noch im Image"
 readlink "$A/etc/localtime" | grep -q 'Europe/Berlin' || fail "Zeitzone ist nicht Berlin"
 [ -f "$A/usr/share/screeno/update.pub" ] || fail "öffentlicher Schlüssel fehlt"
 [ -L "$A/etc/systemd/system/multi-user.target.wants/screeno-agent.service" ] || fail "Agent ist nicht eingeschaltet"
@@ -206,6 +324,11 @@ else
   fi
 fi
 [ "$(readlink "$A/etc/systemd/system/getty@tty1.service")" = /dev/null ] || fail "Anmeldung am Bildschirm ist nicht maskiert"
+if [ -f "$A/usr/lib/systemd/system/rpi-resize.service" ] || [ -f "$A/lib/systemd/system/rpi-resize.service" ]; then
+  [ "$(readlink "$A/etc/systemd/system/rpi-resize.service")" = /dev/null ] || fail "Partitionsvergrößerung ist nicht maskiert"
+fi
+[ "$(readlink "$A/etc/systemd/system/dpkg-db-backup.timer")" = /dev/null ] || fail "Paketsicherung ist nicht maskiert"
+[ "$(readlink "$A/etc/systemd/system/cloud-init-main.service")" = /dev/null ] || fail "cloud-init ist nicht maskiert"
 sync=$(find "$A/etc/systemd" "$A/usr/lib/systemd" \
   -path '*.wants/systemd-timesyncd.service' -print -quit 2>/dev/null || true)
 if [ -z "$sync" ] || [ "$(readlink "$sync")" = /dev/null ]; then

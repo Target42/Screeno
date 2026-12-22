@@ -3,6 +3,7 @@ package update
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -52,6 +53,47 @@ func TestEveryoneAndImmediate(t *testing.T) {
 	offer, ok, err = ForDevice(dir, "pi4", "1.0", deviceB)
 	if err != nil || !ok || offer.Immediate {
 		t.Fatalf("other %+v %v %v", offer, ok, err)
+	}
+}
+
+func TestMarkImmediateAddsTheDevice(t *testing.T) {
+	dir := t.TempDir()
+	writeRelease(t, dir, "pi4", "stand "+version+"\nalle")
+	if err := MarkImmediate(dir, "pi4", deviceA); err != nil {
+		t.Fatal(err)
+	}
+	offer, ok, err := ForDevice(dir, "pi4", "1.0", deviceA)
+	if err != nil || !ok || !offer.Immediate {
+		t.Fatalf("after %+v %v %v", offer, ok, err)
+	}
+	offer, ok, err = ForDevice(dir, "pi4", "1.0", deviceB)
+	if err != nil || !ok || offer.Immediate {
+		t.Fatalf("other %+v %v %v", offer, ok, err)
+	}
+	before, err := os.ReadFile(filepath.Join(dir, "updates", "pi4.angebot"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := MarkImmediate(dir, "PI4", strings.ToUpper(deviceA)); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(filepath.Join(dir, "updates", "pi4.angebot"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) {
+		t.Fatalf("erneut geschrieben: %s", after)
+	}
+	if err := MarkImmediate(dir, "pi4", deviceB); err != nil {
+		t.Fatal(err)
+	}
+	named := t.TempDir()
+	writeRelease(t, named, "pi5", "stand "+version+"\ngeraet "+deviceA+"\n")
+	if err := MarkImmediate(named, "pi5", deviceB); err == nil {
+		t.Fatal("gerät außerhalb")
+	}
+	if err := MarkImmediate(t.TempDir(), "pi4", deviceA); err == nil {
+		t.Fatal("ohne angebot")
 	}
 }
 

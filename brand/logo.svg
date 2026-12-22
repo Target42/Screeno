@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 660 580">
+  <title>Screeno</title>
+  <defs>
+    <clipPath id="disc">
+      <circle cx="279" cy="238" r="164"/>
+    </clipPath>
+  </defs>
+  <circle cx="279" cy="238" r="168" fill="#fffdf8"/>
+  <g clip-path="url(#disc)" fill="none" stroke="#1c1915">
+    <ellipse cx="279" cy="238" rx="164" ry="50" stroke-width="2.2" opacity="0.4"/>
+    <ellipse cx="279" cy="238" rx="116" ry="164" stroke-width="2" opacity="0.18"/>
+    <ellipse cx="279" cy="238" rx="58" ry="164" stroke-width="2.2" opacity="0.4"/>
+  </g>
+  <circle cx="279" cy="238" r="168" fill="none" stroke="#1c1915" stroke-width="5"/>
+  <path d="M172 142 Q128 198 158 255 Q214 322 300 338" fill="none" stroke="#1f6b4a" stroke-width="4.5" stroke-linecap="round"/>
+  <circle cx="172" cy="142" r="8" fill="#1f6b4a"/>
+  <circle cx="158" cy="255" r="8" fill="#1f6b4a"/>
+  <rect x="251" y="282" width="185" height="111" rx="18" fill="#fffdf8" stroke="#1c1915" stroke-width="5"/>
+  <rect x="272" y="304" width="94" height="62" rx="9" fill="#1f6b4a"/>
+  <rect x="390" y="200" width="147" height="193" rx="18" fill="#fffdf8" stroke="#1c1915" stroke-width="5"/>
+  <rect x="414" y="233" width="99" height="99" rx="9" fill="#1f6b4a"/>
+  <text x="324" y="524" text-anchor="middle" font-family="Segoe UI, Helvetica Neue, sans-serif" font-size="100" font-weight="600" fill="#1c1915" letter-spacing="1.5">Screeno</text>
+</svg>

@@ -107,7 +107,8 @@ prepare_keep() {
   mbr=$(mktemp)
   set +e
   set +o pipefail
-  xz -d -c "$root/screeno.img.xz" 2>/dev/null | dd of="$mbr" bs=512 count=1 conv=fsync >/dev/null 2>&1
+  # Ohne fullblock zählt dd jeden kurzen Pipe-Read als ganzen Block.
+  xz -d -c "$root/screeno.img.xz" 2>/dev/null | dd of="$mbr" bs=512 count=1 iflag=fullblock conv=fsync >/dev/null 2>&1
   extract_rc=$?
   set -e
   set -o pipefail
@@ -382,9 +383,20 @@ if [ -b "$CARD" ]; then
   fi
   if is_version "$card_ver"; then
     ver_found=1
-    if [ "$card_ver" = "$stick_ver" ]; then
-      ver_same=1
-    fi
+  fi
+  # Der Stempel sitzt am Anfang der Karte. Ein abgebrochener Schreibvorgang
+  # setzt ihn schon, während Boot oder das laufende System noch alt sind.
+  # Gleich ist der Stand nur, wenn Stempel, startfähiger Boot und das
+  # laufende System zum Stick passen.
+  sys_ver=
+  if is_version "$env_ver"; then
+    sys_ver=$env_ver
+  elif is_version "$boot_ver"; then
+    sys_ver=$boot_ver
+  fi
+  if [ "$boot" -eq 1 ] && is_version "$card_ver" && [ "$card_ver" = "$stick_ver" ] \
+    && is_version "$sys_ver" && [ "$sys_ver" = "$stick_ver" ]; then
+    ver_same=1
   fi
   if screeno_release_ok "$env_release"; then
     card_release=$env_release
@@ -458,7 +470,9 @@ watcher=$!
 set +e
 if [ "$choice" = keep ]; then
   set +o pipefail
-  xz -d -c "$root/screeno.img.xz" 2>/dev/null | dd of="$CARD" bs="$bs" count="$count" conv=fsync
+  # count gilt sonst für Pipe-Reads, nicht für volle Blöcke. Dann endet
+  # das Schreiben nach wenigen Prozent, obwohl dd ohne Fehler zurückkommt.
+  xz -d -c "$root/screeno.img.xz" 2>/dev/null | dd of="$CARD" bs="$bs" count="$count" iflag=fullblock conv=fsync
   rc=$?
   set -o pipefail
 else

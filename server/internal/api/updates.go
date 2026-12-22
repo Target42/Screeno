@@ -54,6 +54,55 @@ func firstText(header, body string) string {
 	return strings.TrimSpace(body)
 }
 
+func (s *Server) pendingUpdate(dev store.Device) (string, bool) {
+	if dev.Board == "" || dev.SoftwareVersion == "" {
+		return "", false
+	}
+	offer, ok, err := update.ForDevice(s.dataDir, dev.Board, dev.SoftwareVersion, dev.ID)
+	if err != nil {
+		slog.Warn("update", "gerät", dev.ID, "err", err)
+		return "", false
+	}
+	if !ok {
+		return "", false
+	}
+	return offer.Version, offer.Immediate
+}
+
+func (s *Server) releaseUpdate(r *http.Request, accountID, deviceID string) (int, string, error) {
+	devs, err := s.store.Devices(r.Context(), accountID)
+	if err != nil {
+		return 0, "", err
+	}
+	var dev store.Device
+	found := false
+	for _, item := range devs {
+		if item.ID == deviceID {
+			dev = item
+			found = true
+			break
+		}
+	}
+	if !found {
+		return http.StatusNotFound, "Gerät nicht gefunden", nil
+	}
+	offer, ok, err := update.ForDevice(s.dataDir, dev.Board, dev.SoftwareVersion, dev.ID)
+	if err != nil {
+		return http.StatusBadRequest, "Das Angebot lässt sich nicht lesen.", nil
+	}
+	if !ok {
+		return http.StatusConflict, "Für dieses Gerät liegt kein Update bereit.", nil
+	}
+	if offer.Immediate {
+		return 0, "", nil
+	}
+	if err := update.MarkImmediate(s.dataDir, dev.Board, dev.ID); err != nil {
+		slog.Warn("update", "gerät", dev.ID, "err", err)
+		return http.StatusBadRequest, "Das Update ließ sich nicht vormerken.", nil
+	}
+	return 0, "", nil
+}
+
 func (s *Server) attachUpdate(dev store.Device, state map[string]any) {
 	if dev.Board == "" || dev.SoftwareVersion == "" {
 		return

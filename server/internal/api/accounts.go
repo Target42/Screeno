@@ -23,15 +23,6 @@ func init() {
 }
 
 func (s *Server) register(w http.ResponseWriter, r *http.Request) {
-	n, err := s.store.AdminCount(r.Context())
-	if err != nil {
-		internal(w, err)
-		return
-	}
-	if n > 0 {
-		writeErr(w, http.StatusForbidden, "Konten legt die Plattform an")
-		return
-	}
 	var body struct {
 		Email    string `json:"email"`
 		Password string `json:"password"`
@@ -51,6 +42,10 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
+	if !s.mail().Ready() {
+		writeErr(w, http.StatusServiceUnavailable, "Mailversand ist nicht eingerichtet")
+		return
+	}
 	acc, err := s.store.CreateAccount(r.Context(), email, hash, name, s.now())
 	if errors.Is(err, store.ErrEmailTaken) {
 		writeErr(w, http.StatusConflict, "E-Mail ist bereits registriert")
@@ -60,7 +55,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
-	if err := s.issueSession(w, r, acc.ID); err != nil {
+	if err := s.sendConfirm(r, acc); err != nil {
 		internal(w, err)
 		return
 	}
@@ -82,6 +77,10 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		internal(w, err)
+		return
+	}
+	if !acc.EmailConfirmed {
+		writeErr(w, http.StatusForbidden, "Bitte zuerst die E-Mail bestätigen")
 		return
 	}
 	if err := s.issueSession(w, r, acc.ID); err != nil {

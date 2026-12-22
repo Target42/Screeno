@@ -25,9 +25,21 @@ go run ./cmd/screeno
 
 Er hört auf `:8090`. Datenbank und Bilder liegen unter `server/data`. Unter Windows macht `scripts/start-server.bat` dasselbe.
 
-`SCREEN_ADMIN_EMAIL` und `SCREEN_ADMIN_PASSWORD` legen beim Start einen Administrator an, wenn noch keiner da ist. `SCREEN_ADMIN_NAME` setzt den Anzeigenamen, voreingestellt auf Plattform. `SCREEN_ADDR` ändert die Adresse, `SCREEN_DATA` das Datenverzeichnis und `SCREEN_DB` den Pfad der Datenbank.
+`SCREEN_ADMIN_EMAIL` und `SCREEN_ADMIN_PASSWORD` legen beim Start einen Administrator an, wenn noch keiner da ist. `SCREEN_ADMIN_NAME` setzt den Anzeigenamen, voreingestellt auf Plattform. `SCREEN_ADDR` ändert die Adresse, `SCREEN_DATA` das Datenverzeichnis und `SCREEN_DB` den Pfad der Datenbank. `SCREEN_PUBLIC_URL` ist die öffentliche Adresse für Links in Bestätigungsmails. Ohne sie nimmt der Server Host und Schema der Anfrage.
+
+Ohne Anmeldung zeigt `/` die Startseite mit dem Konzept und der Karte im Umkreis von 10 km. Anmelden liegt unter `/anmelden`, Konto anlegen unter `/registrieren`. Administrator und Kunde melden sich auf derselben Seite mit E-Mail und Passwort an. Den Mailserver trägt der Administrator unter dem Menüpunkt Mailserver ein. Ein Kunde, der sich selbst anlegt, bekommt eine Bestätigungsmail und kann sich erst danach anmelden. Konten, die die Plattform anlegt, gelten sofort als bestätigt.
 
 Tests laufen in `server/` mit `go test ./...`.
+
+## Webseite als Bild
+
+Eine öffentliche Seite lässt sich in die beiden Fassungen für den Bildschirm wandeln. Das Werkzeug braucht Chrome, Chromium oder Edge. Im Verzeichnis `server`:
+
+```
+go run ./cmd/shot https://example.com
+```
+
+Es schreibt `example.com-quer.png` in 1920×1080 und `example.com-hoch.png` in 1080×1920. `-out` wählt das Verzeichnis, `-wait` die Pause nach dem Laden, voreingestellt zwei Sekunden. Cookie-Banner blendet das Werkzeug vor der Aufnahme aus. `SCREEN_BROWSER` setzt den Pfad zum Browser, falls er nicht an einem üblichen Ort liegt. Unter Windows macht `scripts/shot.bat` denselben Aufruf und legt die Dateien unter `server/data/shots` ab. Die PNG-Dateien gehen danach wie jedes andere Bild in den Upload.
 
 ## Agent und Player
 
@@ -49,10 +61,10 @@ Tests laufen in `pi/` mit `cargo test`.
 Kartendatei, Update-Paket und USB-Stick entstehen auf Linux mit demselben Ablauf wie im Image-Workflow. Das Skript holt Root, Loop-Geräte und den Kreuzcompiler für aarch64 selbst.
 
 ```
-SCREENO_SERVER=http://192.168.1.10:8090 bash scripts/build-image.sh
+SCREENO_SERVER=http://192.168.1.10:8090 bash scripts/build-image.sh pi4
 ```
 
-Ohne Argument entstehen Pi 4 und Pi 5. Ein Modell geht als Argument, `pi4` oder `pi5`. Die Ergebnisse liegen unter `image/out/`.
+Das Argument wählt das Modell: `pi4`, `pi5` oder beide hintereinander. Ohne Argument entstehen Pi 4 und Pi 5. Im Image-Workflow steht dieselbe Wahl im Feld `board`. Die Ergebnisse liegen unter `image/out/`.
 
 `SCREENO_SERVER` ist die Adresse, die der Pi aufruft. Der private Schlüssel der Signatur kommt aus `SCREENO_SIGNING_KEY`, aus `SCREENO_SIGNING_KEY_FILE` oder aus `/etc/screeno/signing.pem`. `SCREENO_DEBUG=1` schaltet SSH ein und legt die Startmeldungen auf HDMI. Der öffentliche Schlüssel steht dann in `SCREENO_DEBUG_SSH_KEY` oder in `SCREENO_DEBUG_SSH_KEY_FILE`.
 

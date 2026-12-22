@@ -121,12 +121,14 @@ impl Agent {
     pub(crate) fn settle_trial(&mut self) {
         if let Err(err) = self.finish_trial() {
             eprintln!("update: {err}");
+            self.remember_error(&format!("update: {err}"));
         }
     }
 
     pub(crate) fn follow_update(&mut self, offer: Option<&SyncUpdate>, timezone: &str) {
         if let Err(err) = self.take_update(offer, timezone) {
             eprintln!("update: {err}");
+            self.remember_error(&format!("update: {err}"));
         }
     }
 
@@ -225,6 +227,9 @@ impl Agent {
             return Err(err);
         }
         forget(&stage);
+        if let Err(err) = sync_boot_from_device(&self.cfg.boot, device, current) {
+            return Err(err);
+        }
         write_state(
             &self.cfg.data.join(STATE_FILE),
             &UpdateState {
@@ -709,6 +714,85 @@ fn write_image(package: &Path, device: &Path, expect: u64) -> Result<(), String>
     Ok(())
 }
 
+const BOOT_PAYLOAD: &str = "/usr/lib/screeno/bootfs";
+const BOOT_FILES: &[&str] = &[
+    "initramfs8",
+    "initramfs_2712",
+    "kernel8.img",
+    "kernel_2712.img",
+];
+
+/// Übernimmt Kernel, Initramfs und Kernelzeile aus dem laufenden Systemstand.
+pub(crate) fn sync_running_boot(boot: &Path, cmdline: &Path) {
+    let payload = Path::new(BOOT_PAYLOAD);
+    if !boot.is_dir() || !payload.is_dir() {
+        return;
+    }
+    let slot = read_slot(cmdline).ok().flatten().unwrap_or(Slot::A);
+    if let Err(err) = sync_boot_files(boot, payload, slot) {
+        eprintln!("boot: {err}");
+    }
+}
+
+fn sync_boot_from_device(boot: &Path, device: &Path, slot: Slot) -> Result<(), String> {
+    if !boot.is_dir() {
+        return Ok(());
+    }
+    let mnt = std::env::temp_dir().join(format!("screeno-slot-{}", std::process::id()));
+    fs::create_dir_all(&mnt).map_err(|e| e.to_string())?;
+    let mounted = Command::new("mount")
+        .args(["-o", "ro"])
+        .arg(device)
+        .arg(&mnt)
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false);
+    if !mounted {
+        let _ = fs::remove_dir(&mnt);
+        if device.is_file() {
+            return Ok(());
+        }
+        return Err("neue Systempartition lässt sich nicht einhängen".into());
+    }
+    let payload = mnt.join("usr/lib/screeno/bootfs");
+    let result = if payload.is_dir() {
+        sync_boot_files(boot, &payload, slot)
+    } else {
+        Ok(())
+    };
+    let _ = Command::new("umount").arg(&mnt).status();
+    let _ = fs::remove_dir(&mnt);
+    result
+}
+
+fn sync_boot_files(boot: &Path, payload: &Path, slot: Slot) -> Result<(), String> {
+    let rewrite = remount(boot, true);
+    let result = (|| {
+        for name in BOOT_FILES {
+            let src = payload.join(name);
+            if src.is_file() {
+                copy_if_different(&src, &boot.join(name))?;
+            }
+        }
+        let line = fs::read_to_string(payload.join("cmdline.txt")).map_err(|e| e.to_string())?;
+        fs::write(boot.join("cmdline.txt"), retarget_cmdline(&line, slot))
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    if rewrite {
+        remount(boot, false);
+    }
+    result
+}
+
+fn copy_if_different(src: &Path, dest: &Path) -> Result<(), String> {
+    let incoming = fs::read(src).map_err(|e| e.to_string())?;
+    if fs::read(dest).ok().as_ref() == Some(&incoming) {
+        return Ok(());
+    }
+    fs::write(dest, incoming).map_err(|e| e.to_string())
+}
+
 fn remount(path: &Path, writable: bool) -> bool {
     let mode = if writable { "remount,rw" } else { "remount,ro" };
     Command::new("mount")
@@ -773,6 +857,38 @@ mod tests {
         assert!(!next.contains("5cee0001-02"));
         assert!(next.contains("quiet"));
         assert_eq!(slot_of_cmdline(&next), Some(Slot::B));
+    }
+
+    #[test]
+    fn boot_payload_replaces_kernel_and_keeps_the_running_slot() {
+        let root = std::env::temp_dir().join(format!(
+            "screeno-bootfs-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let boot = root.join("boot");
+        let payload = root.join("bootfs");
+        fs::create_dir_all(&boot).unwrap();
+        fs::create_dir_all(&payload).unwrap();
+        fs::write(boot.join("cmdline.txt"), "console=tty1 root=PARTUUID=5cee0001-02\n").unwrap();
+        fs::write(boot.join("initramfs8"), b"old-initramfs").unwrap();
+        fs::write(
+            payload.join("cmdline.txt"),
+            "console=tty3 root=PARTUUID=5cee0001-02 quiet splash\n",
+        )
+        .unwrap();
+        fs::write(payload.join("initramfs8"), b"new-initramfs").unwrap();
+        sync_boot_files(&boot, &payload, Slot::A).unwrap();
+        let cmdline = fs::read_to_string(boot.join("cmdline.txt")).unwrap();
+        assert!(cmdline.contains("quiet splash"), "{cmdline}");
+        assert!(cmdline.contains("console=tty3"), "{cmdline}");
+        assert!(cmdline.contains("root=PARTUUID=5cee0001-02"), "{cmdline}");
+        assert!(!cmdline.contains("console=tty1"), "{cmdline}");
+        assert_eq!(fs::read(boot.join("initramfs8")).unwrap(), b"new-initramfs");
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

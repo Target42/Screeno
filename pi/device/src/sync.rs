@@ -36,6 +36,10 @@ pub struct SyncBody {
     pub schedule: Option<SyncSchedule>,
     #[serde(default)]
     pub update: Option<SyncUpdate>,
+    #[serde(default)]
+    pub margin: Option<SyncMargin>,
+    #[serde(default)]
+    pub log_upload: bool,
 }
 
 /// Angebot aus `GET /v1/sync`. Der Agent lädt Paket und Signatur selbst.
@@ -104,9 +108,27 @@ pub struct SyncItem {
     #[serde(default)]
     pub duration_seconds: u32,
     #[serde(default)]
+    pub duration_ms: u32,
+    #[serde(default)]
     pub url: String,
     #[serde(default)]
     pub fit: String,
+    #[serde(default)]
+    pub source_width: u32,
+    #[serde(default)]
+    pub source_height: u32,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct SyncMargin {
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub color: String,
 }
 
 /// `next_screen` lässt eine laufende Schleife stehen, wenn die neue zwar ankommt,
@@ -143,6 +165,7 @@ pub fn media_stem(url: &str) -> Option<String> {
 pub fn rotation_of(degrees: i32) -> i32 {
     match degrees {
         90 => 90,
+        180 => 180,
         270 => 270,
         _ => 0,
     }

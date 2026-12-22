@@ -2,6 +2,8 @@
 //! übernimmt der Player. `contain` zeigt die Fassung vollständig und zentriert,
 //! der Rest bleibt schwarz.
 
+use std::sync::OnceLock;
+
 use crate::font;
 
 pub const FRAME_W: u32 = 1920;
@@ -9,6 +11,7 @@ pub const FRAME_H: u32 = 1080;
 
 const WHITE: [u8; 4] = [255, 255, 255, 255];
 const BLACK: [u8; 4] = [0, 0, 0, 255];
+const PAPER: [u8; 4] = [243, 240, 232, 255];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -104,11 +107,108 @@ pub fn decode_image(bytes: &[u8]) -> Result<Rgba, String> {
 
 /// `compose_image` setzt die Fassung in den HDMI-Puffer und dreht sie danach.
 pub fn compose_image(fb_w: u32, fb_h: u32, rotation: i32, fit: Fit, image: &Rgba) -> Rgba {
+    compose_spot(
+        fb_w,
+        fb_h,
+        rotation,
+        fit,
+        image,
+        0,
+        0,
+        &crate::margin::Margin::default(),
+    )
+}
+
+/// `compose_spot` setzt die Fassung, blendet den Rand ein und dreht danach.
+pub fn compose_spot(
+    fb_w: u32,
+    fb_h: u32,
+    rotation: i32,
+    fit: Fit,
+    image: &Rgba,
+    source_w: u32,
+    source_h: u32,
+    margin: &crate::margin::Margin,
+) -> Rgba {
     let rotation = normalize(rotation);
     let (vw, vh) = viewer_size(fb_w, fb_h, rotation);
-    let mut viewer = Rgba::black(vw, vh);
+    let mut viewer = Rgba::solid(vw, vh, margin.background());
     blit(&mut viewer, image, fit);
+    let content = crate::margin::content_on_screen(
+        image.width,
+        image.height,
+        source_w,
+        source_h,
+        vw,
+        vh,
+        fit,
+    );
+    crate::margin::paint_margin(&mut viewer, content, margin);
     orient(viewer, rotation)
+}
+
+/// `overlay_video` legt den Rand auf ein schon gesetztes Videobild.
+/// `native` heißt: der Puffer hat die Dateigröße, die Anzeige vergrößert ihn.
+pub fn overlay_video(
+    frame: &mut Rgba,
+    rotation: i32,
+    fit: Fit,
+    file_w: u32,
+    file_h: u32,
+    source_w: u32,
+    source_h: u32,
+    native: bool,
+    margin: &crate::margin::Margin,
+) {
+    if !margin.active() && margin.background() == [0, 0, 0, 255] {
+        return;
+    }
+    let rotation = normalize(rotation);
+    if rotation == 0 {
+        let (canvas_w, canvas_h) = (frame.width, frame.height);
+        let fit = if native { Fit::Exact } else { fit };
+        let content = crate::margin::content_on_screen(
+            file_w.max(1),
+            file_h.max(1),
+            source_w,
+            source_h,
+            canvas_w,
+            canvas_h,
+            fit,
+        );
+        fill_outside(frame, content, margin.background());
+        crate::margin::paint_margin(frame, content, margin);
+        return;
+    }
+    let mut viewer = unorient(frame.clone(), rotation);
+    let content = crate::margin::content_on_screen(
+        file_w.max(1),
+        file_h.max(1),
+        source_w,
+        source_h,
+        viewer.width,
+        viewer.height,
+        fit,
+    );
+    fill_outside(&mut viewer, content, margin.background());
+    crate::margin::paint_margin(&mut viewer, content, margin);
+    *frame = orient(viewer, rotation);
+}
+
+/// `compose_brand` setzt das Screeno-Logo auf den hellen Grund und dreht es in den HDMI-Puffer.
+pub fn compose_brand(fb_w: u32, fb_h: u32, rotation: i32) -> Rgba {
+    let rotation = normalize(rotation);
+    let (vw, vh) = viewer_size(fb_w, fb_h, rotation);
+    let mut viewer = Rgba::solid(vw, vh, PAPER);
+    blit_logo(&mut viewer, brand_logo());
+    orient(viewer, rotation)
+}
+
+fn brand_logo() -> &'static Rgba {
+    static LOGO: OnceLock<Rgba> = OnceLock::new();
+    LOGO.get_or_init(|| {
+        decode_image(include_bytes!("../../../brand/logo.png")).expect("Screeno-Logo")
+    })
 }
 
 /// `compose_text` zeichnet Ziffern, das Wort Screeno oder einen Hinweis aufrecht in den HDMI-Puffer.
@@ -123,25 +223,47 @@ pub fn compose_text(fb_w: u32, fb_h: u32, rotation: i32, text: &str) -> Rgba {
 fn normalize(rotation: i32) -> i32 {
     match rotation {
         90 => 90,
+        180 => 180,
         270 => 270,
         _ => 0,
     }
 }
 
 fn viewer_size(fb_w: u32, fb_h: u32, rotation: i32) -> (u32, u32) {
-    if rotation == 0 {
-        (fb_w, fb_h)
-    } else {
+    if rotation == 90 || rotation == 270 {
         (fb_h, fb_w)
+    } else {
+        (fb_w, fb_h)
     }
 }
 
 fn orient(viewer: Rgba, rotation: i32) -> Rgba {
     match rotation {
         90 => rotate90(viewer),
+        180 => rotate180(viewer),
         270 => rotate270(viewer),
         _ => viewer,
     }
+}
+
+fn unorient(hdmi: Rgba, rotation: i32) -> Rgba {
+    match rotation {
+        90 => rotate270(hdmi),
+        180 => rotate180(hdmi),
+        270 => rotate90(hdmi),
+        _ => hdmi,
+    }
+}
+
+/// 180°. Das Panel steht quer und überkopf.
+fn rotate180(src: Rgba) -> Rgba {
+    let mut dst = Rgba::black(src.width, src.height);
+    for y in 0..src.height {
+        for x in 0..src.width {
+            dst.set(src.width - 1 - x, src.height - 1 - y, src.pixel(x, y));
+        }
+    }
+    dst
 }
 
 /// 90° im Uhrzeigersinn. Die linke Kante der Querlage liegt dann unten.
@@ -170,6 +292,23 @@ fn rotate270(src: Rgba) -> Rgba {
     dst
 }
 
+fn fill_outside(frame: &mut Rgba, content: crate::margin::Rect, color: [u8; 4]) {
+    if color == [0, 0, 0, 255] {
+        return;
+    }
+    for y in 0..frame.height {
+        for x in 0..frame.width {
+            let inside = x >= content.x
+                && y >= content.y
+                && x < content.x.saturating_add(content.w)
+                && y < content.y.saturating_add(content.h);
+            if !inside {
+                frame.set(x, y, color);
+            }
+        }
+    }
+}
+
 fn blit(dst: &mut Rgba, src: &Rgba, fit: Fit) {
     if src.width == 0 || src.height == 0 || dst.width == 0 || dst.height == 0 {
         return;
@@ -188,7 +327,26 @@ fn blit(dst: &mut Rgba, src: &Rgba, fit: Fit) {
     }
 }
 
-fn dest_rect(fit: Fit, sw: u32, sh: u32, dw: u32, dh: u32) -> (u32, u32, u32, u32) {
+fn blit_logo(dst: &mut Rgba, src: &Rgba) {
+    if src.width == 0 || src.height == 0 || dst.width == 0 || dst.height == 0 {
+        return;
+    }
+    let (x0, y0, w, h) = dest_rect(Fit::Contain, src.width, src.height, dst.width, dst.height);
+    if w == 0 || h == 0 {
+        return;
+    }
+    let Some(src_img) = image::RgbaImage::from_raw(src.width, src.height, src.px.clone()) else {
+        return;
+    };
+    let scaled = image::imageops::resize(&src_img, w, h, image::imageops::FilterType::CatmullRom);
+    for dy in 0..h {
+        for dx in 0..w {
+            dst.set(x0 + dx, y0 + dy, scaled.get_pixel(dx, dy).0);
+        }
+    }
+}
+
+pub fn dest_rect(fit: Fit, sw: u32, sh: u32, dw: u32, dh: u32) -> (u32, u32, u32, u32) {
     if sw == 0 || sh == 0 || dw == 0 || dh == 0 {
         return (0, 0, 0, 0);
     }
@@ -281,6 +439,13 @@ mod tests {
         let other = compose_image(4, 2, 270, Fit::Exact, &image);
         assert_eq!(other.pixel(0, 1), [255, 0, 0, 255]);
         assert_eq!(other.pixel(3, 0), [0, 0, 0, 255]);
+
+        let mut wide = Rgba::black(4, 2);
+        wide.set(0, 0, [255, 0, 0, 255]);
+        let upside = compose_image(4, 2, 180, Fit::Exact, &wide);
+        assert_eq!((upside.width, upside.height), (4, 2));
+        assert_eq!(upside.pixel(3, 1), [255, 0, 0, 255]);
+        assert_eq!(upside.pixel(0, 0), [0, 0, 0, 255]);
     }
 
     #[test]
@@ -291,6 +456,22 @@ mod tests {
         assert!(straight.px.chunks(4).any(|p| p == [255, 255, 255, 255]));
         assert_ne!(straight.px, turned.px);
         assert_eq!(compose_text(32, 16, 0, "Screeno").width, 32);
+    }
+
+    #[test]
+    fn brand_logo_sits_on_paper_and_turns() {
+        let frame = compose_brand(320, 180, 0);
+        assert_eq!(frame.pixel(0, 0), PAPER);
+        assert!(
+            frame
+                .px
+                .chunks(4)
+                .any(|p| p[1] > p[0] && p[1] > 60 && p[0] < 80),
+            "das grün der bildschirme fehlt"
+        );
+        let turned = compose_brand(320, 180, 90);
+        assert_eq!((turned.width, turned.height), (320, 180));
+        assert_ne!(frame.px, turned.px);
     }
 
     #[test]

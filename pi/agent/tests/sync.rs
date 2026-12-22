@@ -38,6 +38,9 @@ struct World {
     update_package: Vec<u8>,
     update_signature: Vec<u8>,
     update_offer: bool,
+    log_upload: bool,
+    logs: u32,
+    last_log: String,
 }
 
 struct Temp {
@@ -77,6 +80,9 @@ fn pairs_then_downloads_and_keeps_the_loop_offline() {
         update_package: Vec::new(),
         update_signature: Vec::new(),
         update_offer: false,
+        log_upload: false,
+        logs: 0,
+        last_log: String::new(),
     }));
     let stop = Arc::new(AtomicBool::new(false));
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -140,6 +146,139 @@ fn pairs_then_downloads_and_keeps_the_loop_offline() {
 }
 
 #[test]
+fn boot_keeps_the_logo_before_the_pairing_code() {
+    let dir = temp_dir();
+    Identity::new(DEVICE_ID, SECRET)
+        .unwrap()
+        .save(&dir.path.join("device.json"))
+        .unwrap();
+    let world = Arc::new(Mutex::new(World {
+        announced: false,
+        paired: false,
+        hellos: 0,
+        syncs: 0,
+        medias: 0,
+        png: png_bytes([10, 20, 30, 255]),
+        screen_width: 0,
+        screen_height: 0,
+        version: String::new(),
+        board: String::new(),
+        built: String::new(),
+        hello_body: String::new(),
+        update_version: String::new(),
+        update_board: String::new(),
+        update_immediate: false,
+        update_package: Vec::new(),
+        update_signature: Vec::new(),
+        update_offer: false,
+        log_upload: false,
+        logs: 0,
+        last_log: String::new(),
+    }));
+    let stop = Arc::new(AtomicBool::new(false));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = {
+        let world = Arc::clone(&world);
+        let stop = Arc::clone(&stop);
+        thread::spawn(move || serve(listener, world, stop))
+    };
+
+    let mut cfg = test_config(&dir.path, port);
+    cfg.logo_hold = Duration::from_secs(1);
+    let mut agent = Agent::start(cfg).unwrap();
+    let playback = Playback::load(&dir.path.join(PLAYBACK_FILE))
+        .unwrap()
+        .unwrap();
+    match playback.screen {
+        Screen::Brand => {}
+        other => panic!("start zeigt das logo, bekommen {other:?}"),
+    }
+    agent.tick().unwrap();
+    let playback = Playback::load(&dir.path.join(PLAYBACK_FILE))
+        .unwrap()
+        .unwrap();
+    match playback.screen {
+        Screen::Brand => {}
+        other => panic!("während der haltezeit bleibt das logo, bekommen {other:?}"),
+    }
+    thread::sleep(Duration::from_millis(1100));
+    agent.tick().unwrap();
+    let playback = Playback::load(&dir.path.join(PLAYBACK_FILE))
+        .unwrap()
+        .unwrap();
+    match playback.screen {
+        Screen::Code { .. } => {}
+        other => panic!("nach der haltezeit kommt der code, bekommen {other:?}"),
+    }
+    stop.store(true, Ordering::SeqCst);
+    server.join().unwrap();
+}
+
+#[test]
+fn uploads_the_log_when_errors_are_enabled() {
+    let dir = temp_dir();
+    Identity::new(DEVICE_ID, SECRET)
+        .unwrap()
+        .save(&dir.path.join("device.json"))
+        .unwrap();
+    let journal = dir.path.join("journal.txt");
+    std::fs::write(&journal, "screeno-player: bild media/a.png fehlt\n").unwrap();
+
+    let world = Arc::new(Mutex::new(World {
+        announced: true,
+        paired: true,
+        hellos: 0,
+        syncs: 0,
+        medias: 0,
+        png: png_bytes([10, 20, 30, 255]),
+        screen_width: 0,
+        screen_height: 0,
+        version: String::new(),
+        board: String::new(),
+        built: String::new(),
+        hello_body: String::new(),
+        update_version: String::new(),
+        update_board: String::new(),
+        update_immediate: false,
+        update_package: Vec::new(),
+        update_signature: Vec::new(),
+        update_offer: false,
+        log_upload: false,
+        logs: 0,
+        last_log: String::new(),
+    }));
+    let stop = Arc::new(AtomicBool::new(false));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = {
+        let world = Arc::clone(&world);
+        let stop = Arc::clone(&stop);
+        thread::spawn(move || serve(listener, world, stop))
+    };
+
+    let mut cfg = test_config(&dir.path, port);
+    cfg.journal_file = journal;
+    let mut agent = Agent::start(cfg).unwrap();
+    agent.tick().unwrap();
+    assert_eq!(world.lock().unwrap().logs, 0);
+
+    world.lock().unwrap().log_upload = true;
+    agent.tick().unwrap();
+    {
+        let seen = world.lock().unwrap();
+        assert_eq!(seen.logs, 1);
+        assert!(seen.last_log.contains("bild media/a.png fehlt"), "{}", seen.last_log);
+    }
+
+    agent.tick().unwrap();
+    assert_eq!(world.lock().unwrap().logs, 1);
+
+    stop.store(true, Ordering::SeqCst);
+    server.join().unwrap();
+}
+
+#[test]
 fn an_unreachable_server_does_not_replace_playback() {
     let dir = temp_dir();
     Identity::new(DEVICE_ID, SECRET)
@@ -167,6 +306,7 @@ fn test_config(data: &Path, port: u16) -> Config {
         paired_every: Duration::ZERO,
         ready_every: Duration::ZERO,
         timeout: Duration::from_secs(2),
+        logo_hold: Duration::ZERO,
         build_env: data.join("build.env"),
         boot: data.join("boot"),
         update_key: data.join("update.pub"),
@@ -176,6 +316,8 @@ fn test_config(data: &Path, port: u16) -> Config {
         reboot: false,
         image_bytes: 0,
         openssl: PathBuf::from("openssl"),
+        journalctl: PathBuf::from("journalctl-fehlt"),
+        journal_file: PathBuf::new(),
     }
 }
 
@@ -238,6 +380,9 @@ fn reports_release_and_when_it_was_built() {
         update_package: Vec::new(),
         update_signature: Vec::new(),
         update_offer: false,
+        log_upload: false,
+        logs: 0,
+        last_log: String::new(),
     }));
     let stop = Arc::new(AtomicBool::new(false));
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -317,6 +462,9 @@ fn installs_a_signed_update_and_keeps_the_new_slot() {
         update_package: package,
         update_signature: signature,
         update_offer: true,
+        log_upload: false,
+        logs: 0,
+        last_log: String::new(),
     }));
     let stop = Arc::new(AtomicBool::new(false));
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -519,6 +667,29 @@ fn handle(mut stream: TcpStream, world: &Mutex<World>) -> std::io::Result<()> {
         drop(state);
         return respond(&mut stream, 200, "application/octet-stream", &body);
     }
+    if first.starts_with("POST /v1/logs") {
+        if header(&head, "X-Device-Id") != Some(DEVICE_ID) {
+            return respond(
+                &mut stream,
+                401,
+                "application/json",
+                br#"{"error":"Anmeldung fehlgeschlagen"}"#,
+            );
+        }
+        let mut state = world.lock().unwrap();
+        if !state.log_upload {
+            return respond(
+                &mut stream,
+                403,
+                "application/json",
+                br#"{"error":"Log-Upload ist aus"}"#,
+            );
+        }
+        state.logs += 1;
+        state.last_log = String::from_utf8_lossy(&body).to_string();
+        drop(state);
+        return respond(&mut stream, 204, "application/json", b"");
+    }
     if first.starts_with("GET /v1/media/") {
         if header(&head, "X-Device-Secret").is_none() {
             return respond(
@@ -543,15 +714,16 @@ fn unpaired_json() -> Vec<u8> {
 }
 
 fn paired_json(state: &World) -> Vec<u8> {
+    let log_upload = if state.log_upload { "true" } else { "false" };
     if !state.update_offer && state.update_version.is_empty() {
         return format!(
-            r#"{{"paired":true,"server_time":"{SERVER_TIME}","rotation_degrees":270,"loop_source":"standard","loop":[{{"duration_seconds":12,"url":"/v1/media/{MEDIA_ID}/portrait","fit":"contain"}}]}}"#
+            r#"{{"paired":true,"server_time":"{SERVER_TIME}","rotation_degrees":270,"loop_source":"standard","log_upload":{log_upload},"loop":[{{"duration_seconds":12,"url":"/v1/media/{MEDIA_ID}/portrait","fit":"contain"}}]}}"#
         )
         .into_bytes();
     }
     if !state.update_offer {
         return format!(
-            r#"{{"paired":true,"server_time":"{SERVER_TIME}","timezone":"Europe/Berlin","rotation_degrees":0,"loop_source":"standard","loop":[]}}"#
+            r#"{{"paired":true,"server_time":"{SERVER_TIME}","timezone":"Europe/Berlin","rotation_degrees":0,"loop_source":"standard","log_upload":{log_upload},"loop":[]}}"#
         )
         .into_bytes();
     }
@@ -563,7 +735,7 @@ fn paired_json(state: &World) -> Vec<u8> {
         "false"
     };
     format!(
-        r#"{{"paired":true,"server_time":"{SERVER_TIME}","timezone":"Europe/Berlin","rotation_degrees":0,"loop_source":"standard","loop":[],"update":{{"version":"{version}","board":"{board}","url":"/v1/updates/{version}/{board}","signature_url":"/v1/updates/{version}/{board}/signature","immediate":{immediate}}}}}"#
+        r#"{{"paired":true,"server_time":"{SERVER_TIME}","timezone":"Europe/Berlin","rotation_degrees":0,"loop_source":"standard","log_upload":{log_upload},"loop":[],"update":{{"version":"{version}","board":"{board}","url":"/v1/updates/{version}/{board}","signature_url":"/v1/updates/{version}/{board}/signature","immediate":{immediate}}}}}"#
     )
     .into_bytes()
 }

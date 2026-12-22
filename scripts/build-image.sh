@@ -2,7 +2,7 @@
 # Baut Kartendateien, Update-Pakete und USB-Sticks, wie der Image-Workflow.
 #
 # Aufruf: build-image.sh [pi4|pi5 ...]
-# Ohne Argument entstehen beide Modelle.
+# Ein Modell geht als Argument. Ohne Argument entstehen beide.
 #
 # Läuft auf Linux. Root holen die aufgerufenen Skripte selbst.
 # SCREENO_SERVER ist die Adresse, die der Pi aufruft.
